@@ -42,6 +42,8 @@ import { generateNightToDayMotionScene } from "./generators/night-to-day-animato
 import { generateColorSwitcherComponent } from "./generators/color-switcher-component";
 import { generateLoaderBufferAnimation } from "./generators/loader-buffer-animator";
 import { convertToResponsiveFrame } from "./generators/responsive-converter";
+import { apply3DPreset } from "./generators/presets-3d-generator";
+import { generateDeviceMockup } from "./generators/mockup-3d-generator";
 
 // ─── Plugin Init ─────────────────────────────────────────────
 
@@ -155,6 +157,14 @@ figma.ui.onmessage = async (msg: UIToPluginMessage) => {
       await handleCreateLoaderBuffer(msg.payload);
       break;
 
+    case "EXECUTE_APPLY_3D_PRESET":
+      await handleApply3DPreset(msg.payload);
+      break;
+
+    case "EXECUTE_CREATE_3D_MOCKUP":
+      await handleCreate3DMockup(msg.payload);
+      break;
+
     case "EXECUTE_EVAL_SCRIPT":
       await handleEvalScript(msg.payload);
       break;
@@ -193,15 +203,16 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
     }
     collectAllFrames(figma.currentPage);
 
-    // If user clicked inside a frame (e.g. on text, vector, or rectangle),
-    // resolve to its top-level frame so the frame is cleanly selected
-    if (selection.length > 0 && selection[0].type !== "FRAME") {
+    // If user clicked inside a frame/card (e.g. on text, vector, or rectangle),
+    // resolve to its top-level container (Frame, Component, Instance, Group)
+    const isContainerType = (t: string) => t === "FRAME" || t === "COMPONENT" || t === "INSTANCE" || t === "COMPONENT_SET" || t === "GROUP";
+    if (selection.length > 0 && !isContainerType(selection[0].type)) {
       let curr: any = selection[0];
       while (curr && curr.parent && curr.parent.type !== "PAGE") {
-        if (curr.parent.type === "SECTION" && curr.type === "FRAME") break;
+        if (curr.parent.type === "SECTION" && isContainerType(curr.type)) break;
         curr = curr.parent;
       }
-      if (curr && curr.type === "FRAME") {
+      if (curr && isContainerType(curr.type)) {
         selection = [curr];
       }
     }
@@ -325,11 +336,43 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
 
     const nodes = selection.map((node) => inspectNodeSummary(node, 0));
 
+    let previewDataUrl: string | undefined = undefined;
+    if (selection.length > 0) {
+      try {
+        const targetNode = selection[0];
+        const maxDim = Math.max(targetNode.width || 1, targetNode.height || 1);
+        const scale = Math.min(1.5, Math.max(0.2, 480 / maxDim));
+        const bytes = await targetNode.exportAsync({
+          format: "PNG",
+          constraint: { type: "SCALE", value: scale },
+        });
+
+        let imageBase64 = "";
+        if (typeof (figma as any).base64Encode === "function") {
+          imageBase64 = (figma as any).base64Encode(bytes);
+        } else {
+          let binary = "";
+          const len = bytes.byteLength;
+          for (let i = 0; i < len; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+          imageBase64 = btoa(binary);
+        }
+        previewDataUrl = "data:image/png;base64," + imageBase64;
+        if (nodes.length > 0) {
+          nodes[0].previewDataUrl = previewDataUrl;
+        }
+      } catch (exportErr) {
+        console.warn("[Controller] Failed to export preview thumbnail:", exportErr);
+      }
+    }
+
     figma.ui.postMessage({
       type: "CANVAS_SELECTION_RESULT",
       payload: {
         requestId,
         selection: nodes,
+        previewDataUrl,
         availableFrames: allFrames.map((f) => ({
           id: f.id,
           name: f.name,
@@ -2851,6 +2894,7 @@ async function handleCreateColorSwitcher(payload: any = {}): Promise<void> {
         componentSetId: result.componentSetId,
         componentSetName: result.componentSetName,
         instanceId: result.instanceId,
+        playgroundId: result.playgroundId,
         variantsCount: result.variantsCount,
         details: result.details,
         error: result.error,
@@ -2900,5 +2944,96 @@ async function handleCreateLoaderBuffer(payload: any = {}): Promise<void> {
     });
   }
 }
+
+async function handleApply3DPreset(payload: any = {}): Promise<void> {
+  try {
+    figma.notify("✨ Applying 3D Preset...", { timeout: 2000 });
+    const result = await apply3DPreset(payload.presetType, {
+      nodeId: payload.nodeId,
+      ...payload.options,
+    });
+
+    if (result.success) {
+      figma.notify(`✅ 3D Preset '${payload.presetType}' applied!`, { timeout: 3000 });
+    } else {
+      figma.notify(`❌ Failed to apply 3D Preset: ${result.error || "Unknown error"}`, { error: true, timeout: 4000 });
+    }
+
+    figma.ui.postMessage({
+      type: "APPLY_3D_PRESET_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: result.success,
+        presetType: result.presetType,
+        componentSetId: result.componentSetId,
+        componentSetName: result.componentSetName,
+        instanceId: result.instanceId,
+        playgroundId: result.playgroundId,
+        variantsCount: result.variantsCount,
+        details: result.details,
+        error: result.error,
+      },
+    });
+  } catch (err: any) {
+    console.error("[Controller] Failed to apply 3D preset:", err);
+    figma.ui.postMessage({
+      type: "APPLY_3D_PRESET_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: false,
+        presetType: payload.presetType,
+        error: err.message || "Failed to apply 3D preset",
+      },
+    });
+  }
+}
+
+async function handleCreate3DMockup(payload: any = {}): Promise<void> {
+  try {
+    figma.notify("📐 Generating 3D Device Mockup...", { timeout: 2000 });
+    const result = await generateDeviceMockup({
+      nodeId: payload.nodeId,
+      deviceType: payload.deviceType,
+      pitch: payload.pitch,
+      yaw: payload.yaw,
+      elevation: payload.elevation,
+      shadowDepth: payload.shadowDepth,
+      showGlare: payload.showGlare,
+    });
+
+    if (result.success) {
+      figma.notify(`✅ 3D ${payload.deviceType?.toUpperCase() || "Device"} Mockup generated!`, { timeout: 3000 });
+    } else {
+      figma.notify(`❌ Failed to generate mockup: ${result.error || "Unknown error"}`, { error: true, timeout: 4000 });
+    }
+
+    figma.ui.postMessage({
+      type: "CREATE_3D_MOCKUP_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: result.success,
+        deviceType: result.deviceType,
+        mockupNodeId: result.mockupNodeId,
+        mockupNodeName: result.mockupNodeName,
+        width: result.width,
+        height: result.height,
+        details: result.details,
+        error: result.error,
+      },
+    });
+  } catch (err: any) {
+    console.error("[Controller] Failed to create 3D mockup:", err);
+    figma.ui.postMessage({
+      type: "CREATE_3D_MOCKUP_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: false,
+        deviceType: payload.deviceType,
+        error: err.message || "Failed to generate 3D mockup",
+      },
+    });
+  }
+}
+
 
 

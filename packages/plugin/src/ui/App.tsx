@@ -15,6 +15,8 @@ import { WebsiteUrlView } from "./components/WebsiteUrlView";
 import { AgentBridgeView } from "./components/AgentBridgeView";
 import { ExportCodeView } from "./components/ExportCodeView";
 import { ResponsiveView } from "./components/ResponsiveView";
+import { Presets3DView } from "./components/Presets3DView";
+import { Mockup3DView } from "./components/Mockup3DView";
 import { FeatureTabs } from "./components/FeatureTabs";
 import "./styles/theme.css";
 
@@ -154,6 +156,10 @@ export const App: React.FC = () => {
                 <ExportCodeView />
               ) : inputMode === "responsive" && !htmlContent && !cssContent ? (
                 <ResponsiveView />
+              ) : inputMode === "3d-presets" && !htmlContent && !cssContent ? (
+                <Presets3DView />
+              ) : inputMode === "3d-mockup" && !htmlContent && !cssContent ? (
+                <Mockup3DView />
               ) : inputMode === "agent-bridge" && !htmlContent && !cssContent ? (
                 <AgentBridgeView />
               ) : inputMode === "html-css" && !htmlContent && !cssContent ? (

@@ -187,6 +187,39 @@ export type UIToPluginMessage =
         nodeId?: string;
         duration?: number;
       };
+    }
+  | {
+      type: "EXECUTE_APPLY_3D_PRESET";
+      payload: {
+        requestId?: string;
+        presetType: "hover-tilt" | "card-flip" | "cylindrical-carousel";
+        nodeId?: string;
+        options?: {
+          tiltDirection?: "left" | "right" | "forward" | "center";
+          tiltAngle?: number;
+          trigger?: "hover" | "click";
+          duration?: number;
+          easing?: string;
+          radiusX?: number;
+          radiusY?: number;
+          cardCount?: number;
+          autoRotate?: boolean;
+          rotationSpeed?: number;
+        };
+      };
+    }
+  | {
+      type: "EXECUTE_CREATE_3D_MOCKUP";
+      payload: {
+        requestId?: string;
+        nodeId?: string;
+        deviceType: "iphone" | "macbook" | "ipad";
+        pitch: number;
+        yaw: number;
+        elevation: number;
+        shadowDepth: number;
+        showGlare?: boolean;
+      };
     };
 
 // ─── Plugin → UI Messages ────────────────────────────────────
@@ -223,6 +256,7 @@ export type PluginToUIMessage =
       type: "CANVAS_SELECTION_RESULT";
       payload: {
         requestId?: string;
+        previewDataUrl?: string;
         selection: Array<{
           id: string;
           name: string;
@@ -233,6 +267,7 @@ export type PluginToUIMessage =
           layoutSizingHorizontal?: string;
           layoutSizingVertical?: string;
           childrenCount: number;
+          previewDataUrl?: string;
         }>;
       };
     }
@@ -386,6 +421,7 @@ export type PluginToUIMessage =
         componentSetId?: string;
         componentSetName?: string;
         instanceId?: string;
+        playgroundId?: string;
         variantsCount?: number;
         details?: string[];
         error?: string;
@@ -417,6 +453,35 @@ export type PluginToUIMessage =
         sectionsAdjusted?: number;
         textNodesScaled?: number;
         gridsReflowed?: number;
+        error?: string;
+      };
+    }
+  | {
+      type: "APPLY_3D_PRESET_RESULT";
+      payload: {
+        requestId?: string;
+        success: boolean;
+        presetType?: string;
+        componentSetId?: string;
+        componentSetName?: string;
+        instanceId?: string;
+        playgroundId?: string;
+        variantsCount?: number;
+        details?: string[];
+        error?: string;
+      };
+    }
+  | {
+      type: "CREATE_3D_MOCKUP_RESULT";
+      payload: {
+        requestId?: string;
+        success: boolean;
+        deviceType?: string;
+        mockupNodeId?: string;
+        mockupNodeName?: string;
+        width?: number;
+        height?: number;
+        details?: string[];
         error?: string;
       };
     }
