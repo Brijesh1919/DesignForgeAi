@@ -176,10 +176,10 @@ export async function apply3DHoverTilt(
     compSet.paddingTop = 24;
     compSet.paddingBottom = 24;
 
-    // Wire prototyping reaction with Figma's official 'ON_HOVER' trigger
+    // Wire prototyping reaction with Figma's official 'WHILE_HOVERING' trigger
     try {
       const hoverReaction = {
-        trigger: { type: "ON_HOVER" },
+        trigger: { type: "WHILE_HOVERING" },
         actions: [
           {
             type: "NODE",
@@ -194,9 +194,29 @@ export async function apply3DHoverTilt(
         ],
       };
       await (defaultComponent as any).setReactionsAsync([hoverReaction]);
-      details.push(`Wired ON_HOVER -> CHANGE_TO State=Hover (SMART_ANIMATE ${duration}s EASE_OUT)`);
+      details.push(`Wired WHILE_HOVERING -> CHANGE_TO State=Hover (SMART_ANIMATE ${duration}s EASE_OUT)`);
     } catch (err: any) {
-      console.warn("[3D Presets] setReactionsAsync warning:", err);
+      try {
+        const fallbackReaction = {
+          trigger: { type: "ON_HOVER" },
+          actions: [
+            {
+              type: "NODE",
+              destinationId: hoverComponent.id,
+              navigation: "CHANGE_TO",
+              transition: {
+                type: "SMART_ANIMATE",
+                duration,
+                easing: { type: "EASE_OUT" },
+              },
+            },
+          ],
+        };
+        await (defaultComponent as any).setReactionsAsync([fallbackReaction]);
+        details.push(`Wired ON_HOVER -> CHANGE_TO State=Hover (SMART_ANIMATE ${duration}s EASE_OUT)`);
+      } catch (err2: any) {
+        console.warn("[3D Presets] setReactionsAsync warning:", err2);
+      }
     }
 
     // 4. Create Interactive Playground Frame with Flow Starting Point
@@ -706,7 +726,7 @@ export async function apply3DCylindricalCarousel(
 
     // Horizontal cylinder radii:
     const rx = options.radiusX ? Math.min(500, Math.max(260, options.radiusX)) : 340;
-    const tiltLift = 8; // subtle perspective depth lift in pixels (cards stay level!)
+    const tiltLift = options.radiusY ? Math.round((options.radiusY / 110) * 18) : 18;
 
     // Stage dimensions dynamically accommodating card width & radius
     const stageWidth = Math.max(980, rx * 2 + cardBaseW + 160);
@@ -745,26 +765,24 @@ export async function apply3DCylindricalCarousel(
 
         // Depth perspective scale: 0.74x in back to 1.0x in front
         const scale = 0.74 + 0.26 * ((z + 1) / 2);
-        const finalW = Math.round(cardBaseW * scale);
-        const finalH = Math.round(cardBaseH * scale);
 
         // Center coordinates on the stage:
+        // In screen coordinates (+Y is down), front cards (z > 0) are lower down on the elliptical arc
         const cxPos = cx + rx * Math.sin(theta);
-        const cyPos = cy - z * tiltLift;
+        const cyPos = cy + z * tiltLift;
 
-        // Tangent 3D tilt:
-        // Left cards tilt clockwise (+), right cards tilt counter-clockwise (-)
-        // Center front card has tilt = 0 deg
-        const rotDeg = -Math.sin(theta) * 8;
-        const rotRad = (rotDeg * Math.PI) / 180;
-        const cosR = Math.cos(rotRad);
-        const sinR = Math.sin(rotRad);
+        // Upright cylinder cards (0 deg sideways rotation keeps all cards level and clean)
+        // Subtle cylindrical yaw foreshortening on horizontal axis
+        const yawDeg = -Math.sin(theta) * 14;
+        const yawRad = (yawDeg * Math.PI) / 180;
+        const cosYaw = Math.abs(Math.cos(yawRad));
 
-        // CENTER-PIVOT AFFINE TRANSFORM:
-        // Guarantees the card rotates around its visual center (finalW/2, finalH/2)
-        // and its center is located precisely at (cxPos, cyPos), preventing ANY vertical misalignment!
-        const tx = cxPos - (cosR * (finalW / 2) - sinR * (finalH / 2));
-        const ty = cyPos - (sinR * (finalW / 2) + cosR * (finalH / 2));
+        const scaleX = scale * cosYaw;
+        const scaleY = scale;
+
+        // Guarantees the card stays perfectly upright and centered at (cxPos, cyPos)
+        const tx = cxPos - (cardBaseW * scaleX) / 2;
+        const ty = cyPos - (cardBaseH * scaleY) / 2;
 
         // Depth opacity: back cards gently dimmed
         const opacity = z < 0 ? 0.70 + 0.30 * (z + 1) : 1.0;
@@ -777,10 +795,10 @@ export async function apply3DCylindricalCarousel(
         // Persistent name "Card {i + 1}" across all variants for Smart Animate!
         const cardClone = (sampleCards[i] as any).clone();
         cardClone.name = `Card ${i + 1}`;
-        cardClone.resize(finalW, finalH);
+        cardClone.resize(cardBaseW, cardBaseH);
         cardClone.relativeTransform = [
-          [cosR, -sinR, tx],
-          [sinR,  cosR, ty],
+          [scaleX, 0, tx],
+          [0, scaleY, ty],
         ];
         cardClone.opacity = opacity;
         cardClone.effects = [
@@ -997,14 +1015,15 @@ function compute3DTiltMatrix(
     b = (Math.cos(gamma) * Math.sin(beta) * Math.sin(alpha) - Math.sin(gamma) * Math.cos(alpha)) * scale;
     d = (Math.sin(gamma) * Math.sin(beta) * Math.sin(alpha) + Math.cos(gamma) * Math.cos(alpha)) * scale;
   } else if (direction === "forward") {
-    const alpha = (tiltAngle * 1.8 * Math.PI) / 180;
+    const alpha = (tiltAngle * 1.6 * Math.PI) / 180;
     // 1. Perspective expansion of width coming closer to camera
-    a = 1.08;
+    a = 1.06;
     // 2. Vertical foreshortening of height tilting away from vertical plane
-    d = Math.cos(alpha) * 0.88;
-    // 3. Oblique 3D perspective pitch shear
-    b = -0.04 * (tiltAngle / 8);
-    c = 0.04 * (tiltAngle / 8);
+    d = Math.cos(alpha) * 0.82;
+    // 3. Dynamic 3D forward pitch isometric perspective
+    const beta = (tiltAngle * 0.5 * Math.PI) / 180;
+    b = -Math.sin(beta) * 0.16;
+    c = Math.sin(beta) * 0.14;
   } else {
     // center
     const gamma = -theta * 0.5;

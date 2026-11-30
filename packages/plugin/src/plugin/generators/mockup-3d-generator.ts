@@ -80,21 +80,46 @@ export async function generateDeviceMockup(
 
     // 2. Build Device Hardware Shell & Screen Container
     let mockupGroup: FrameNode;
+    const srcW = sourceNode.width || 1;
+    const srcH = sourceNode.height || 1;
+    const srcAspect = srcW / srcH;
+
     let screenWidth = 393;
     let screenHeight = 852;
 
     if (deviceType === "iphone") {
       screenWidth = 393;
-      screenHeight = 852;
+      // Adapt height to match user's mobile frame aspect ratio so all buttons/navigation fit
+      if (srcAspect > 0.35 && srcAspect < 0.75) {
+        screenHeight = Math.round(screenWidth / srcAspect);
+      } else {
+        screenHeight = 852;
+      }
       mockupGroup = await buildIPhoneMockup(sourceNode, screenWidth, screenHeight, showGlare);
     } else if (deviceType === "macbook") {
       screenWidth = 1040;
-      screenHeight = 650;
+      // Adapt height to match user's desktop frame aspect ratio (e.g. 1440x1024 or 1440x900)
+      if (srcAspect > 1.1 && srcAspect < 2.2) {
+        screenHeight = Math.round(screenWidth / srcAspect);
+      } else {
+        screenHeight = 650;
+      }
       mockupGroup = await buildMacBookMockup(sourceNode, screenWidth, screenHeight, showGlare);
     } else {
       // iPad
-      screenWidth = 820;
-      screenHeight = 1180;
+      const isLandscape = srcAspect > 1.0;
+      if (isLandscape) {
+        screenWidth = 1100;
+        screenHeight = Math.round(screenWidth / srcAspect);
+        screenHeight = Math.max(700, Math.min(880, screenHeight));
+      } else {
+        screenWidth = 820;
+        if (srcAspect > 0.5 && srcAspect < 1.0) {
+          screenHeight = Math.round(screenWidth / srcAspect);
+        } else {
+          screenHeight = 1180;
+        }
+      }
       mockupGroup = await buildIPadMockup(sourceNode, screenWidth, screenHeight, showGlare);
     }
 
@@ -237,7 +262,7 @@ async function buildIPhoneMockup(
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
   // Clone source content into screen
-  embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
 
   // Dynamic Island
   const dynamicIsland = figma.createFrame();
@@ -334,7 +359,7 @@ async function buildMacBookMockup(
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
 
   // Webcam Notch
   const notch = figma.createFrame();
@@ -371,7 +396,7 @@ async function buildMacBookMockup(
     logoText.x = (lidW - 60) / 2;
     logoText.y = lidH - 18;
     lid.appendChild(logoText);
-  } catch {}
+  } catch { }
 
   device.appendChild(lid);
 
@@ -486,7 +511,7 @@ async function buildIPadMockup(
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
 
   // Front camera pinhole on top bezel
   const camDot = figma.createEllipse();
@@ -598,27 +623,39 @@ function createMockupFloorShadows(
 
 // ─── Content Helpers ─────────────────────────────────────────
 
-function embedSourceContent(
+async function embedSourceContent(
   sourceNode: FrameNode | ComponentNode,
   screenContainer: FrameNode,
   targetW: number,
   targetH: number
 ) {
-  const clone = (sourceNode as any).clone();
-  clone.name = "Screen Content";
-
-  // Scale or fit content to target screen area
-  const scaleX = targetW / clone.width;
-  const scaleY = targetH / clone.height;
-  const scale = Math.min(scaleX, scaleY);
-
-  if (Math.abs(scale - 1) > 0.05) {
-    clone.resize(targetW, targetH);
+  try {
+    // 1. Crystal-clear 2x Retina screen export: captures exact visual layout without clipping
+    const bytes = await sourceNode.exportAsync({
+      format: "PNG",
+      constraint: { type: "SCALE", value: 2 },
+    });
+    const image = figma.createImage(bytes);
+    screenContainer.fills = [
+      {
+        type: "IMAGE",
+        scaleMode: "FILL",
+        imageHash: image.hash,
+      },
+    ];
+  } catch (err) {
+    console.warn("[embedSourceContent] Image export note:", err);
+    // Fallback: clone scaled proportionally via relativeTransform
+    const clone = (sourceNode as any).clone();
+    clone.name = "Screen Content";
+    const sX = targetW / clone.width;
+    const sY = targetH / clone.height;
+    clone.relativeTransform = [
+      [sX, 0, 0],
+      [0, sY, 0],
+    ];
+    screenContainer.appendChild(clone);
   }
-
-  clone.x = 0;
-  clone.y = 0;
-  screenContainer.appendChild(clone);
 }
 
 async function resolveTargetNode(nodeId?: string): Promise<FrameNode | ComponentNode | null> {

@@ -126,7 +126,7 @@ export const Presets3DView: React.FC = () => {
     return () => clearInterval(interval);
   }, [autoTiltActive, presetType]);
 
-  const handleApply = () => {
+  const handleApplyPreset = () => {
     setIsApplying(true);
     setResult(null);
 
@@ -151,6 +151,7 @@ export const Presets3DView: React.FC = () => {
       },
     });
   };
+  const handleApply = handleApplyPreset;
 
   const handleZoom = (nodeId?: string) => {
     if (!nodeId) return;
@@ -210,193 +211,505 @@ export const Presets3DView: React.FC = () => {
   const carouselMiniH = isLandscape ? 46 : 72;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px", paddingBottom: "24px" }}>
-      {/* Header Banner */}
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "360px 1fr",
+        gap: "14px",
+        height: "100%",
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      {/* ─── LEFT PANE: Settings & Controls ─── */}
       <div
         style={{
-          padding: "14px 16px",
-          background: "linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(168, 85, 247, 0.12) 100%)",
-          border: "1px solid rgba(139, 92, 246, 0.25)",
-          borderRadius: "var(--radius-md)",
           display: "flex",
           flexDirection: "column",
-          gap: "4px",
+          gap: "10px",
+          height: "100%",
+          minHeight: 0,
+          overflowY: "auto",
+          paddingRight: "6px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <span style={{ fontSize: "18px" }}>🎲</span>
-          <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--text-primary)" }}>
-            3D Prototyping Presets
-          </span>
+        {/* Banner */}
+        <div
+          style={{
+            padding: "8px 12px",
+            background: "linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(168, 85, 247, 0.12) 100%)",
+            border: "1px solid rgba(139, 92, 246, 0.25)",
+            borderRadius: "var(--radius-md)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <span style={{ fontSize: "15px" }}>🎲</span>
+            <span style={{ fontWeight: 700, fontSize: "12px", color: "var(--text-primary)" }}>
+              3D Prototyping Presets
+            </span>
+          </div>
           <span
             style={{
-              marginLeft: "auto",
-              fontSize: "10px",
-              padding: "2px 8px",
+              fontSize: "9px",
+              padding: "2px 6px",
               background: "rgba(16, 185, 129, 0.2)",
               color: "#34D399",
-              borderRadius: "10px",
+              borderRadius: "8px",
               fontWeight: 600,
             }}
           >
-            Zero-AI Local Math
+            Zero-AI Math
           </span>
         </div>
-        <p style={{ margin: 0, fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
-          Apply interactive 3D Smart Animate hover tilts, card flips, and cylindrical carousels instantly to any card or element.
-        </p>
+
+        {/* Canvas Selection Badge */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "8px 12px",
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border-default)",
+            borderRadius: "var(--radius-md)",
+            fontSize: "12px",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", overflow: "hidden" }}>
+            <span style={{ fontSize: "14px" }}>{selectedNode ? "🎯" : "ℹ️"}</span>
+            <div style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                <span style={{ fontWeight: 600, color: "var(--text-primary)", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden", maxWidth: "160px" }}>
+                  {selectedNode ? selectedNode.name : "No node selected"}
+                </span>
+                {selectedPreviewUrl && (
+                  <span style={{ fontSize: "8.5px", padding: "1px 5px", borderRadius: "6px", background: "rgba(99, 102, 241, 0.2)", color: "#818CF8", fontWeight: 700, whiteSpace: "nowrap" }}>
+                    Fitted
+                  </span>
+                )}
+              </div>
+              <span style={{ fontSize: "10px", color: "var(--text-secondary)" }}>
+                {selectedNode
+                  ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
+                  : "A demo card will be created"}
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={() => sendMessage({ type: "GET_CANVAS_SELECTION" })}
+            style={{
+              background: "none",
+              border: "1px solid var(--border-default)",
+              color: "var(--text-secondary)",
+              padding: "3px 7px",
+              borderRadius: "4px",
+              fontSize: "10.5px",
+              cursor: "pointer",
+            }}
+          >
+            🔄 Sync
+          </button>
+        </div>
+
+        {/* Preset Selector Tabs */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
+          <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+            Choose 3D Preset
+          </span>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
+            {/* Card 1: Hover Tilt */}
+            <div
+              onClick={() => setPresetType("hover-tilt")}
+              style={{
+                padding: "8px 6px",
+                background: presetType === "hover-tilt" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
+                border: `1.5px solid ${presetType === "hover-tilt" ? "#6366F1" : "var(--border-default)"}`,
+                borderRadius: "var(--radius-md)",
+                cursor: "pointer",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                textAlign: "center",
+                gap: "4px",
+                transition: "all 0.15s ease",
+              }}
+            >
+              <span style={{ fontSize: "18px" }}>🎯</span>
+              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Hover Tilt</span>
+              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
+                Tactile tilt
+              </span>
+            </div>
+
+            {/* Card 2: Card Flip */}
+            <div
+              onClick={() => setPresetType("card-flip")}
+              style={{
+                padding: "8px 6px",
+                background: presetType === "card-flip" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
+                border: `1.5px solid ${presetType === "card-flip" ? "#6366F1" : "var(--border-default)"}`,
+                borderRadius: "var(--radius-md)",
+                cursor: "pointer",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                textAlign: "center",
+                gap: "4px",
+                transition: "all 0.15s ease",
+              }}
+            >
+              <span style={{ fontSize: "18px" }}>💳</span>
+              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Card Flip</span>
+              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
+                Front / Back
+              </span>
+            </div>
+
+            {/* Card 3: Cylindrical Carousel */}
+            <div
+              onClick={() => setPresetType("cylindrical-carousel")}
+              style={{
+                padding: "8px 6px",
+                background: presetType === "cylindrical-carousel" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
+                border: `1.5px solid ${presetType === "cylindrical-carousel" ? "#6366F1" : "var(--border-default)"}`,
+                borderRadius: "var(--radius-md)",
+                cursor: "pointer",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                textAlign: "center",
+                gap: "4px",
+                transition: "all 0.15s ease",
+              }}
+            >
+              <span style={{ fontSize: "18px" }}>🎡</span>
+              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Carousel</span>
+              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
+                3D Cylinder
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Preset Customization Controls */}
+        <div
+          style={{
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border-default)",
+            borderRadius: "var(--radius-md)",
+            padding: "12px 14px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+          }}
+        >
+          {presetType === "hover-tilt" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Tilt Direction</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["left", "forward", "right"] as const).map((dir) => (
+                    <button
+                      key={dir}
+                      onClick={() => {
+                        setTiltDirection(dir);
+                        setIsPreviewHovered(true);
+                      }}
+                      style={{
+                        padding: "3px 8px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: tiltDirection === dir ? "#6366F1" : "var(--bg-tertiary)",
+                        color: tiltDirection === dir ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {dir}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Tilt Angle</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{tiltAngle}°</span>
+                </div>
+                <input
+                  type="range"
+                  min="4"
+                  max="16"
+                  step="1"
+                  value={tiltAngle}
+                  onChange={(e) => {
+                    setTiltAngle(Number(e.target.value));
+                    setIsPreviewHovered(true);
+                  }}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Animation Duration</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{tiltDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.15"
+                  max="0.8"
+                  step="0.05"
+                  value={tiltDuration}
+                  onChange={(e) => setTiltDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
+
+          {presetType === "card-flip" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Flip Trigger</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["click", "hover"] as const).map((trig) => (
+                    <button
+                      key={trig}
+                      onClick={() => setFlipTrigger(trig)}
+                      style={{
+                        padding: "3px 8px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: flipTrigger === trig ? "#6366F1" : "var(--bg-tertiary)",
+                        color: flipTrigger === trig ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {trig}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Flip Speed</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{flipDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.25"
+                  max="1.0"
+                  step="0.05"
+                  value={flipDuration}
+                  onChange={(e) => setFlipDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
+
+          {presetType === "cylindrical-carousel" && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Ring Width (Radius X)</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselRadiusX}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="200"
+                  max="600"
+                  step="20"
+                  value={carouselRadiusX}
+                  onChange={(e) => setCarouselRadiusX(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Perspective Depth (Radius Y)</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselRadiusY}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="60"
+                  max="220"
+                  step="10"
+                  value={carouselRadiusY}
+                  onChange={(e) => setCarouselRadiusY(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Auto-Rotation Duration</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.3"
+                  max="2.5"
+                  step="0.05"
+                  value={carouselDuration}
+                  onChange={(e) => setCarouselDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Action Button */}
+        <button
+          onClick={handleApplyPreset}
+          disabled={isApplying}
+          className="btn btn--primary"
+          style={{
+            padding: "10px",
+            fontSize: "12px",
+            fontWeight: 700,
+            borderRadius: "var(--radius-md)",
+            background: "linear-gradient(135deg, #6366F1 0%, #A855F7 100%)",
+            boxShadow: "0 4px 14px rgba(99, 102, 241, 0.4)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "8px",
+            flexShrink: 0,
+          }}
+        >
+          {isApplying ? (
+            <>
+              <span className="spinner" style={{ width: "14px", height: "14px" }} />
+              <span>Applying 3D Preset...</span>
+            </>
+          ) : (
+            <>
+              <span>✨</span>
+              <span>
+                {presetType === "hover-tilt"
+                  ? "Apply 3D Hover Tilt to Selection"
+                  : presetType === "card-flip"
+                    ? "Apply 3D Card Flip to Selection"
+                    : "Create 3D Cylindrical Carousel"}
+              </span>
+            </>
+          )}
+        </button>
+
+        {/* Result Display */}
+        {result && (
+          <div
+            style={{
+              padding: "10px 12px",
+              background: result.success ? "rgba(16, 185, 129, 0.08)" : "rgba(239, 68, 68, 0.08)",
+              border: `1px solid ${result.success ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`,
+              borderRadius: "var(--radius-md)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontWeight: 600, fontSize: "11.5px", color: result.success ? "#10B981" : "#EF4444" }}>
+                {result.success ? "✅ 3D Preset Applied!" : "❌ Failed to Apply"}
+              </span>
+              <div style={{ display: "flex", gap: "4px" }}>
+                {result.playgroundId && (
+                  <button
+                    onClick={() => handleZoom(result.playgroundId)}
+                    style={{
+                      background: "rgba(99, 102, 241, 0.2)",
+                      border: "none",
+                      color: "#818CF8",
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    🎮 Playground
+                  </button>
+                )}
+                {result.instanceId && (
+                  <button
+                    onClick={() => handleZoom(result.instanceId)}
+                    style={{
+                      background: "rgba(16, 185, 129, 0.2)",
+                      border: "none",
+                      color: "#10B981",
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔍 Zoom
+                  </button>
+                )}
+              </div>
+            </div>
+            {result.details && result.details.length > 0 && (
+              <ul style={{ margin: 0, paddingLeft: "16px", fontSize: "10px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                {result.details.map((d, i) => (
+                  <li key={i}>{d}</li>
+                ))}
+              </ul>
+            )}
+            {result.error && (
+              <span style={{ fontSize: "10.5px", color: "#EF4444" }}>{result.error}</span>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Canvas Selection Badge */}
+      {/* ─── RIGHT PANE: Live Interactive 3D Preview ─── */}
       <div
         style={{
           display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "10px 14px",
-          background: "var(--bg-secondary)",
-          border: "1px solid var(--border-default)",
-          borderRadius: "var(--radius-md)",
-          fontSize: "12px",
+          flexDirection: "column",
+          gap: "8px",
+          height: "100%",
+          minHeight: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", overflow: "hidden" }}>
-          <span style={{ fontSize: "14px" }}>{selectedNode ? "🎯" : "ℹ️"}</span>
-          <div style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span style={{ fontWeight: 600, color: "var(--text-primary)", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
-                {selectedNode ? selectedNode.name : "No node selected"}
-              </span>
-              {selectedPreviewUrl && (
-                <span style={{ fontSize: "9px", padding: "1px 6px", borderRadius: "8px", background: "rgba(99, 102, 241, 0.2)", color: "#818CF8", fontWeight: 700, whiteSpace: "nowrap" }}>
-                  Live Preview Fitted
-                </span>
-              )}
-            </div>
-            <span style={{ fontSize: "10px", color: "var(--text-secondary)" }}>
-              {selectedNode
-                ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
-                : "A demo card will be created automatically"}
-            </span>
-          </div>
-        </div>
-        <button
-          onClick={() => sendMessage({ type: "GET_CANVAS_SELECTION" })}
-          style={{
-            background: "none",
-            border: "1px solid var(--border-default)",
-            color: "var(--text-secondary)",
-            padding: "4px 8px",
-            borderRadius: "4px",
-            fontSize: "11px",
-            cursor: "pointer",
-          }}
-        >
-          🔄 Refresh
-        </button>
-      </div>
-
-      {/* Preset Selector Tabs */}
-      <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-        <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-          Choose 3D Preset
-        </span>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" }}>
-          {/* Card 1: Hover Tilt */}
-          <div
-            onClick={() => setPresetType("hover-tilt")}
-            style={{
-              padding: "12px 10px",
-              background: presetType === "hover-tilt" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-              border: `1.5px solid ${presetType === "hover-tilt" ? "#6366F1" : "var(--border-default)"}`,
-              borderRadius: "var(--radius-md)",
-              cursor: "pointer",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              textAlign: "center",
-              gap: "6px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <span style={{ fontSize: "22px" }}>🎯</span>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>Hover Tilt</span>
-            <span style={{ fontSize: "10px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-              Cursor 3D tilt & gloss
-            </span>
-          </div>
-
-          {/* Card 2: Card Flip */}
-          <div
-            onClick={() => setPresetType("card-flip")}
-            style={{
-              padding: "12px 10px",
-              background: presetType === "card-flip" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-              border: `1.5px solid ${presetType === "card-flip" ? "#6366F1" : "var(--border-default)"}`,
-              borderRadius: "var(--radius-md)",
-              cursor: "pointer",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              textAlign: "center",
-              gap: "6px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <span style={{ fontSize: "22px" }}>💳</span>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>Card Flip</span>
-            <span style={{ fontSize: "10px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-              Dual-sided front/back
-            </span>
-          </div>
-
-          {/* Card 3: Cylindrical Carousel */}
-          <div
-            onClick={() => setPresetType("cylindrical-carousel")}
-            style={{
-              padding: "12px 10px",
-              background: presetType === "cylindrical-carousel" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-              border: `1.5px solid ${presetType === "cylindrical-carousel" ? "#6366F1" : "var(--border-default)"}`,
-              borderRadius: "var(--radius-md)",
-              cursor: "pointer",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              textAlign: "center",
-              gap: "6px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <span style={{ fontSize: "22px" }}>🎡</span>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>3D Carousel</span>
-            <span style={{ fontSize: "10px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-              Cylindrical auto-loop
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* ─── LIVE INTERACTIVE 3D PREVIEW BOX ────────────────────── */}
-      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
           <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
             Live Interactive 3D Preview
           </span>
-          <span style={{ fontSize: "10px", color: "#818CF8", fontWeight: 500 }}>
+          <span style={{ fontSize: "10px", color: "#818CF8", fontWeight: 600, background: "rgba(99, 102, 241, 0.15)", padding: "2px 8px", borderRadius: "8px" }}>
             {presetType === "hover-tilt"
-              ? isPreviewHovered ? `Tilted (${tiltAngle}° ${tiltDirection})` : "Hover to test tilt"
+              ? isPreviewHovered ? `Tilted (${tiltAngle}° ${tiltDirection})` : "Hover card to test tilt"
               : presetType === "card-flip"
                 ? isCardFlipped ? "Viewing Back Face" : "Viewing Front Face"
                 : `Rotating (${carouselDuration}s loop)`}
           </span>
         </div>
 
+        {/* 3D Stage Box (fills 100% height) */}
         <div
           style={{
             position: "relative",
-            height: "210px",
-            background: "radial-gradient(ellipse at 50% 40%, rgba(99, 102, 241, 0.12) 0%, rgba(10, 10, 18, 0.95) 100%)",
+            flex: 1,
+            minHeight: 0,
+            height: "100%",
+            background: "radial-gradient(ellipse at 50% 40%, rgba(99, 102, 241, 0.14) 0%, rgba(10, 10, 18, 0.98) 100%)",
             border: "1px solid rgba(99, 102, 241, 0.25)",
             borderRadius: "var(--radius-lg)",
             overflow: "hidden",
@@ -422,8 +735,8 @@ export const Presets3DView: React.FC = () => {
               bottom: 0,
               left: 0,
               right: 0,
-              height: "70px",
-              background: "linear-gradient(to top, rgba(99, 102, 241, 0.08), transparent)",
+              height: "110px",
+              background: "linear-gradient(to top, rgba(99, 102, 241, 0.09), transparent)",
               borderTop: "1px dashed rgba(255, 255, 255, 0.08)",
               pointerEvents: "none",
             }}
@@ -846,282 +1159,6 @@ export const Presets3DView: React.FC = () => {
           </div>
         </div>
       </div>
-
-      {/* Preset Customization Controls */}
-      <div
-        style={{
-          background: "var(--bg-secondary)",
-          border: "1px solid var(--border-default)",
-          borderRadius: "var(--radius-md)",
-          padding: "16px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "14px",
-        }}
-      >
-        {presetType === "hover-tilt" && (
-          <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>Tilt Direction</span>
-              <div style={{ display: "flex", gap: "4px" }}>
-                {(["left", "forward", "right"] as const).map((dir) => (
-                  <button
-                    key={dir}
-                    onClick={() => {
-                      setTiltDirection(dir);
-                      setIsPreviewHovered(true);
-                    }}
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: "4px",
-                      fontSize: "11px",
-                      textTransform: "capitalize",
-                      cursor: "pointer",
-                      background: tiltDirection === dir ? "#6366F1" : "var(--bg-tertiary)",
-                      color: tiltDirection === dir ? "#FFFFFF" : "var(--text-secondary)",
-                      border: "1px solid var(--border-default)",
-                    }}
-                  >
-                    {dir}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Tilt Angle</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{tiltAngle}°</span>
-              </div>
-              <input
-                type="range"
-                min="4"
-                max="16"
-                step="1"
-                value={tiltAngle}
-                onChange={(e) => {
-                  setTiltAngle(Number(e.target.value));
-                  setIsPreviewHovered(true);
-                }}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Animation Duration</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{tiltDuration}s</span>
-              </div>
-              <input
-                type="range"
-                min="0.2"
-                max="0.6"
-                step="0.05"
-                value={tiltDuration}
-                onChange={(e) => setTiltDuration(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-          </>
-        )}
-
-        {presetType === "card-flip" && (
-          <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>Flip Trigger</span>
-              <div style={{ display: "flex", gap: "4px" }}>
-                {(["click", "hover"] as const).map((trig) => (
-                  <button
-                    key={trig}
-                    onClick={() => setFlipTrigger(trig)}
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: "4px",
-                      fontSize: "11px",
-                      cursor: "pointer",
-                      background: flipTrigger === trig ? "#6366F1" : "var(--bg-tertiary)",
-                      color: flipTrigger === trig ? "#FFFFFF" : "var(--text-secondary)",
-                      border: "1px solid var(--border-default)",
-                    }}
-                  >
-                    {trig === "click" ? "On Click" : "On Hover"}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Flip Duration</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{flipDuration}s</span>
-              </div>
-              <input
-                type="range"
-                min="0.3"
-                max="0.8"
-                step="0.05"
-                value={flipDuration}
-                onChange={(e) => setFlipDuration(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-          </>
-        )}
-
-        {presetType === "cylindrical-carousel" && (
-          <>
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Radius X (Ring Width)</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselRadiusX}px</span>
-              </div>
-              <input
-                type="range"
-                min="260"
-                max="480"
-                step="20"
-                value={carouselRadiusX}
-                onChange={(e) => setCarouselRadiusX(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Radius Y (Perspective Depth)</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselRadiusY}px</span>
-              </div>
-              <input
-                type="range"
-                min="70"
-                max="160"
-                step="10"
-                value={carouselRadiusY}
-                onChange={(e) => setCarouselRadiusY(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
-                <span style={{ color: "var(--text-secondary)" }}>Auto-Rotation Duration</span>
-                <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{carouselDuration}s</span>
-              </div>
-              <input
-                type="range"
-                min="0.5"
-                max="1.5"
-                step="0.05"
-                value={carouselDuration}
-                onChange={(e) => setCarouselDuration(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
-              />
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Action Button */}
-      <button
-        onClick={handleApply}
-        disabled={isApplying}
-        className="btn btn--primary btn--full btn--lg"
-        style={{
-          background: "linear-gradient(135deg, #6366F1 0%, #A855F7 100%)",
-          boxShadow: "0 4px 14px rgba(99, 102, 241, 0.4)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: "8px",
-        }}
-      >
-        {isApplying ? (
-          <>
-            <span className="spinner" style={{ width: "14px", height: "14px" }} />
-            <span>Applying 3D Preset...</span>
-          </>
-        ) : (
-          <>
-            <span>✨</span>
-            <span>
-              {presetType === "hover-tilt"
-                ? "Apply 3D Hover Tilt to Selection"
-                : presetType === "card-flip"
-                  ? "Apply 3D Card Flip to Selection"
-                  : "Create 3D Cylindrical Carousel"}
-            </span>
-          </>
-        )}
-      </button>
-
-      {/* Result Display */}
-      {result && (
-        <div
-          style={{
-            padding: "14px",
-            background: result.success ? "rgba(16, 185, 129, 0.08)" : "rgba(239, 68, 68, 0.08)",
-            border: `1px solid ${result.success ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`,
-            borderRadius: "var(--radius-md)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "8px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ fontWeight: 600, fontSize: "13px", color: result.success ? "#10B981" : "#EF4444" }}>
-              {result.success ? "✅ 3D Preset Applied Successfully!" : "❌ Failed to Apply Preset"}
-            </span>
-            <div style={{ display: "flex", gap: "6px" }}>
-              {result.playgroundId && (
-                <button
-                  onClick={() => handleZoom(result.playgroundId)}
-                  style={{
-                    background: "rgba(99, 102, 241, 0.2)",
-                    border: "none",
-                    color: "#818CF8",
-                    padding: "3px 8px",
-                    borderRadius: "4px",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  🎮 Playground
-                </button>
-              )}
-              {result.instanceId && (
-                <button
-                  onClick={() => handleZoom(result.instanceId)}
-                  style={{
-                    background: "rgba(16, 185, 129, 0.2)",
-                    border: "none",
-                    color: "#10B981",
-                    padding: "3px 8px",
-                    borderRadius: "4px",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  🔍 Zoom
-                </button>
-              )}
-            </div>
-          </div>
-
-          {result.details && result.details.length > 0 && (
-            <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              {result.details.map((d, i) => (
-                <li key={i}>{d}</li>
-              ))}
-            </ul>
-          )}
-
-          {result.error && (
-            <span style={{ fontSize: "11px", color: "#EF4444" }}>{result.error}</span>
-          )}
-        </div>
-      )}
     </div>
   );
 };

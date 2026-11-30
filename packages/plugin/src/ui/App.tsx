@@ -93,18 +93,20 @@ export const App: React.FC = () => {
     setView("upload");
   };
 
+  const isStudioMode = inputMode === "export-code" || inputMode === "3d-presets" || inputMode === "3d-mockup";
+
   return (
     <div className="app" data-theme={settings.theme === "system" ? "dark" : settings.theme}>
       <Header />
       <main
         className="app__content"
         style={{
-          padding: inputMode === "export-code" ? "12px 16px" : "16px 18px",
+          padding: isStudioMode ? "10px 14px" : "16px 18px",
           display: "flex",
           flexDirection: "column",
           flex: 1,
           height: "calc(100vh - 48px)",
-          overflow: inputMode === "export-code" ? "hidden" : "auto",
+          overflow: isStudioMode ? "hidden" : "auto",
         }}
       >
         {currentView === "upload" && (
@@ -112,7 +114,7 @@ export const App: React.FC = () => {
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: inputMode === "export-code" ? "10px" : "16px",
+              gap: isStudioMode ? "8px" : "16px",
               flex: 1,
               height: "100%",
               minHeight: 0,
@@ -126,7 +128,8 @@ export const App: React.FC = () => {
               style={{
                 flex: 1,
                 minHeight: 0,
-                overflowY: "auto",
+                height: "100%",
+                overflowY: isStudioMode ? "hidden" : "auto",
                 overflowX: "hidden",
                 display: "flex",
                 flexDirection: "column",
