@@ -48,8 +48,8 @@ import { generateDeviceMockup } from "./generators/mockup-3d-generator";
 // ─── Plugin Init ─────────────────────────────────────────────
 
 figma.showUI(__html__, {
-  width: 520,
-  height: 700,
+  width: 980,
+  height: 720,
   themeColors: true,
   title: "DesignForge AI",
 });
@@ -524,8 +524,8 @@ async function handleApplyRemoveBackgroundResult(payload: {
 // Handle relaunch
 if (figma.command === "regenerate") {
   figma.showUI(__html__, {
-    width: 380,
-    height: 620,
+    width: 980,
+    height: 720,
     themeColors: true,
     title: "DesignForge AI",
   });

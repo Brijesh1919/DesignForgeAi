@@ -65,16 +65,14 @@ export const App: React.FC = () => {
     sendMessage({ type: "LOAD_HISTORY" });
   }, [sendMessage]);
 
-  // Dynamically resize window based on split-view state
+  // Maintain standard spacious 980x720 studio window size across all tabs
   useEffect(() => {
-    if (currentView === "upload" && (htmlContent || cssContent)) {
-      sendMessage({ type: "RESIZE_WINDOW", payload: { width: 980, height: 720 } });
-    } else if (currentView === "upload" && inputMode === "export-code") {
-      // Handled internally by ExportCodeView
+    if (currentView === "upload" && inputMode === "export-code") {
+      // Handled internally by ExportCodeView (allows 980x720 or 1280x820 when expanded)
     } else {
-      sendMessage({ type: "RESIZE_WINDOW", payload: { width: 460, height: 660 } });
+      sendMessage({ type: "RESIZE_WINDOW", payload: { width: 980, height: 720 } });
     }
-  }, [currentView, htmlContent, cssContent, inputMode, sendMessage]);
+  }, [currentView, inputMode, sendMessage]);
 
   const handleSaveSettings = (newSettings: typeof settings) => {
     sendMessage({ type: "SAVE_SETTINGS", payload: newSettings });

@@ -114,16 +114,12 @@ export const ExportCodeView: React.FC = () => {
     sendMessage({ type: "GET_CANVAS_SELECTION" });
   }, [sendMessage]);
 
-  // Adjust window size on code extraction
+  // Maintain standard 980x720 studio window size (or 1280x820 when expanded)
   useEffect(() => {
-    if (extractedHtml || extractedCss) {
-      const width = isWindowExpanded ? 1280 : 980;
-      const height = isWindowExpanded ? 820 : 720;
-      sendMessage({ type: "RESIZE_WINDOW", payload: { width, height } });
-    } else {
-      sendMessage({ type: "RESIZE_WINDOW", payload: { width: 480, height: 690 } });
-    }
-  }, [extractedHtml, extractedCss, isWindowExpanded, sendMessage]);
+    const width = isWindowExpanded ? 1280 : 980;
+    const height = isWindowExpanded ? 820 : 720;
+    sendMessage({ type: "RESIZE_WINDOW", payload: { width, height } });
+  }, [isWindowExpanded, sendMessage]);
 
   // Listen for messages from plugin sandbox
   useEffect(() => {
@@ -512,7 +508,10 @@ export const ExportCodeView: React.FC = () => {
     setNodeCount(0);
     setAssets([]);
     setExtractError(null);
-    sendMessage({ type: "RESIZE_WINDOW", payload: { width: 480, height: 690 } });
+    sendMessage({
+      type: "RESIZE_WINDOW",
+      payload: { width: isWindowExpanded ? 1280 : 980, height: isWindowExpanded ? 820 : 720 },
+    });
   };
 
   // ─── INITIAL VIEW: Select Frame to Extract ───────────────────────
