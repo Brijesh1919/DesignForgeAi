@@ -199,14 +199,21 @@ export type UIToPluginMessage =
       type: "EXECUTE_APPLY_3D_PRESET";
       payload: {
         requestId?: string;
-        presetType: "hover-tilt" | "card-flip" | "cylindrical-carousel";
+        presetType:
+          | "hover-tilt"
+          | "card-flip"
+          | "cylindrical-carousel"
+          | "coverflow"
+          | "card-deck"
+          | "floating-levitate"
+          | "isometric-wall";
         nodeId?: string;
         options?: {
           backNodeId?: string;
           backStyle?: "custom" | "clean" | "credit-card";
           tiltDirection?: "left" | "right" | "forward" | "center";
           tiltAngle?: number;
-          trigger?: "hover" | "click";
+          trigger?: "hover" | "click" | "auto";
           duration?: number;
           easing?: string;
           radiusX?: number;
@@ -214,6 +221,12 @@ export type UIToPluginMessage =
           cardCount?: number;
           autoRotate?: boolean;
           rotationSpeed?: number;
+          deckStyle?: "fan" | "wallet";
+          floatHeight?: number;
+          wallDirection?: "left" | "right";
+          gridGap?: number;
+          hoverLift?: number;
+          autoPlay?: boolean;
         };
       };
     }

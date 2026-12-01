@@ -10,13 +10,22 @@
 
 import { loadFont } from "../utils/font-loader";
 
+export type Preset3DType =
+  | "hover-tilt"
+  | "card-flip"
+  | "cylindrical-carousel"
+  | "coverflow"
+  | "card-deck"
+  | "floating-levitate"
+  | "isometric-wall";
+
 export interface Preset3DOptions {
   nodeId?: string;
   backNodeId?: string;
   backStyle?: "custom" | "clean" | "credit-card";
   tiltDirection?: "left" | "right" | "forward" | "center";
   tiltAngle?: number;
-  trigger?: "hover" | "click";
+  trigger?: "hover" | "click" | "auto";
   duration?: number;
   easing?: string;
   radiusX?: number;
@@ -24,6 +33,12 @@ export interface Preset3DOptions {
   cardCount?: number;
   autoRotate?: boolean;
   rotationSpeed?: number;
+  deckStyle?: "fan" | "wallet";
+  floatHeight?: number;
+  wallDirection?: "left" | "right";
+  gridGap?: number;
+  hoverLift?: number;
+  autoPlay?: boolean;
 }
 
 export interface Preset3DResult {
@@ -984,10 +999,1099 @@ export async function apply3DCylindricalCarousel(
   }
 }
 
+// ─── Preset 4: 3D Coverflow Showcase ─────────────────────────
+
+export async function apply3DCoverflow(
+  options: Preset3DOptions = {}
+): Promise<Preset3DResult> {
+  const details: string[] = [];
+
+  try {
+    const N = 5;
+    const { cards: sampleCards, tempClones } = await collectDeckCardsWithCleanup(
+      options.nodeId,
+      N,
+      details,
+      "3D Coverflow"
+    );
+    const cardBaseW = sampleCards[0]?.width || 280;
+    const cardBaseH = sampleCards[0]?.height || 180;
+
+    const spreadFactor = options.radiusX ? options.radiusX / 360 : 1.0;
+    const spreadX = Math.round(cardBaseW * 0.62 * spreadFactor);
+    const duration = options.duration ?? 0.45;
+    const autoPlay = options.autoPlay ?? false;
+
+    const stageWidth = Math.max(880, spreadX * 3 + cardBaseW + 180);
+    const stageHeight = Math.max(360, cardBaseH + 160);
+    const cx = stageWidth / 2;
+    const cy = stageHeight / 2 + 12;
+
+    const firstCard = sampleCards[0]!;
+    const parent = getSafeCanvasParent(firstCard);
+    const baseX = firstCard.x;
+    const baseY = firstCard.y + cardBaseH + 80;
+
+    const variants: ComponentNode[] = [];
+    const wingTargets: Array<{ variantIdx: number; cardNode: SceneNode; targetIdx: number; offset: number }> = [];
+    const heroSwipeZones: Array<{ variantIdx: number; prevZone: RectangleNode; nextZone: RectangleNode }> = [];
+
+    for (let k = 0; k < N; k++) {
+      const variant = figma.createComponent();
+      variant.name = `State=Focus ${k + 1}`;
+      variant.resize(stageWidth, stageHeight);
+      variant.x = baseX + k * (stageWidth + 40);
+      variant.y = baseY;
+      variant.fills = [{ type: "SOLID", color: { r: 0.95, g: 0.96, b: 0.98 } }];
+      variant.cornerRadius = 24;
+      variant.clipsContent = false;
+
+      const placements: Array<{ cardNode: SceneNode; absOff: number; offset: number; targetIdx: number }> = [];
+
+      for (let i = 0; i < N; i++) {
+        // Circular shortest offset: always -2, -1, 0, +1, +2 (continuous loop!)
+        const offset = ((i - k + N + Math.floor(N / 2)) % N) - Math.floor(N / 2);
+        const absOff = Math.abs(offset);
+        const scale = Math.max(0.62, 1.0 - absOff * 0.16);
+        const cxPos = cx + offset * spreadX * (1 - absOff * 0.08);
+        const cyPos = cy - absOff * 8;
+        const rotDeg = -offset * 5;
+        const rotRad = (rotDeg * Math.PI) / 180;
+        const cosR = Math.cos(rotRad);
+        const sinR = Math.sin(rotRad);
+
+        const cardClone = (sampleCards[i] as any).clone() as SceneNode;
+        cardClone.name = `Card ${i + 1}`;
+        if ("rescale" in cardClone && Math.abs(scale - 1) > 0.01) {
+          (cardClone as any).rescale(scale);
+        }
+        const cw = cardClone.width;
+        const ch = cardClone.height;
+        const tx = cxPos - (cosR * (cw / 2) - sinR * (ch / 2));
+        const ty = cyPos - (sinR * (cw / 2) + cosR * (ch / 2));
+
+        cardClone.relativeTransform = [
+          [cosR, -sinR, tx],
+          [sinR, cosR, ty],
+        ];
+        // Dim outermost (-2/+2) slightly so cyclic wrapping glides unobtrusively behind hero
+        (cardClone as any).opacity = offset === 0 ? 1.0 : absOff === 2 ? 0.56 : 0.84;
+        (cardClone as any).effects = [
+          {
+            type: "DROP_SHADOW",
+            color: { r: 0, g: 0, b: 0, a: offset === 0 ? 0.3 : 0.14 },
+            offset: { x: 0, y: offset === 0 ? 22 : 10 },
+            radius: offset === 0 ? 36 : 16,
+            spread: -2,
+            visible: true,
+            blendMode: "NORMAL",
+          },
+        ];
+
+        placements.push({ cardNode: cardClone, absOff, offset, targetIdx: i });
+      }
+
+      // Draw furthest wings first, center focus card last (front-most)
+      placements.sort((a, b) => b.absOff - a.absOff);
+      for (const item of placements) {
+        variant.appendChild(item.cardNode);
+        if (item.absOff > 0) {
+          wingTargets.push({ variantIdx: k, cardNode: item.cardNode, targetIdx: item.targetIdx, offset: item.offset });
+        }
+      }
+
+      // Invisible Left/Right swipe zones over the hero card so dragging Left (Next) or Right (Prev) loops endlessly!
+      const prevZone = figma.createRectangle();
+      prevZone.name = `Swipe Prev ${k}`;
+      prevZone.resize(Math.round(cardBaseW * 0.48), cardBaseH);
+      prevZone.x = Math.round(cx - cardBaseW / 2);
+      prevZone.y = Math.round(cy - cardBaseH / 2);
+      prevZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(prevZone);
+
+      const nextZone = figma.createRectangle();
+      nextZone.name = `Swipe Next ${k}`;
+      nextZone.resize(Math.round(cardBaseW * 0.52), cardBaseH);
+      nextZone.x = Math.round(cx - cardBaseW * 0.02);
+      nextZone.y = Math.round(cy - cardBaseH / 2);
+      nextZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(nextZone);
+
+      heroSwipeZones.push({ variantIdx: k, prevZone, nextZone });
+      variants.push(variant);
+    }
+
+    tempClones.forEach((n) => {
+      try { n.remove(); } catch {}
+    });
+
+    const compSet = figma.combineAsVariants(variants, parent);
+    compSet.name = `3D Coverflow — Circular Loop (${N} Slides)`;
+    compSet.x = baseX;
+    compSet.y = baseY;
+    compSet.paddingLeft = 24;
+    compSet.paddingRight = 24;
+    compSet.paddingTop = 24;
+    compSet.paddingBottom = 24;
+
+    // Wire click-to-focus on every wing card (ON_CLICK only -> smooth Smart Animate without mid-drag layer glitch)
+    for (const wt of wingTargets) {
+      const destVariant = variants[wt.targetIdx];
+      if (!destVariant) continue;
+      try {
+        await (wt.cardNode as any).setReactionsAsync([
+          {
+            trigger: { type: "ON_CLICK" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: destVariant.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          },
+        ]);
+      } catch (err) {
+        console.warn("[3D Presets] Coverflow wing reaction warning:", err);
+      }
+    }
+
+    // Wire bidirectional ON_DRAG on hero swipe handles (no layer-name clash -> clean timed Smart Animate!)
+    for (const sz of heroSwipeZones) {
+      const prevVariant = variants[(sz.variantIdx - 1 + N) % N];
+      const nextVariant = variants[(sz.variantIdx + 1) % N];
+      if (prevVariant) {
+        try {
+          await (sz.prevZone as any).setReactionsAsync([
+            {
+              trigger: { type: "ON_DRAG" },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: prevVariant.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+      if (nextVariant) {
+        try {
+          await (sz.nextZone as any).setReactionsAsync([
+            {
+              trigger: { type: "ON_DRAG" },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: nextVariant.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+    }
+
+    if (autoPlay) {
+      for (let k = 0; k < N; k++) {
+        const cur = variants[k];
+        const next = variants[(k + 1) % N];
+        if (!cur || !next) continue;
+        try {
+          await (cur as any).setReactionsAsync([
+            {
+              trigger: { type: "AFTER_TIMEOUT", timeout: 1.4 },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: next.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+    }
+
+    // Start on middle variant (Focus 3) so all 5 cards (-2..+2) appear fanned symmetrically at launch
+    const liveInstance = (variants[2] || variants[0])!.createInstance();
+    liveInstance.name = "3D Coverflow (Interactive Instance)";
+    const playground = await createPresetPlayground(
+      "🎮 3D Coverflow Playground",
+      "3D COVERFLOW SHOWCASE",
+      autoPlay
+        ? "Auto-advances smoothly + drag or click slides in either direction"
+        : "Drag left/right on hero OR click any angled side slide to glide smoothly",
+      "3D Coverflow — Showcase",
+      compSet,
+      liveInstance,
+      parent,
+      stageWidth + 60,
+      stageHeight + 110
+    );
+
+    details.push(`Built ${N}-slide 3D Coverflow Component Set (${cardBaseW} × ${cardBaseH}px)`);
+    details.push(`Wired bidirectional ON_DRAG + ON_CLICK across all slides (Smart Animate ${duration}s)`);
+    if (autoPlay) details.push("Enabled 1.4s continuous auto-advance loop");
+
+    return {
+      success: true,
+      presetType: "coverflow",
+      componentSetId: compSet.id,
+      componentSetName: compSet.name,
+      instanceId: liveInstance.id,
+      playgroundId: playground.id,
+      variantsCount: N,
+      details,
+    };
+  } catch (error: any) {
+    console.error("[3D Presets] Error in apply3DCoverflow:", error);
+    return { success: false, presetType: "coverflow", details, error: error.message || String(error) };
+  }
+}
+
+// ─── Preset 5: 3D Swipeable Card Deck / Fan Stack ────────────
+
+export async function apply3DCardDeck(
+  options: Preset3DOptions = {}
+): Promise<Preset3DResult> {
+  const details: string[] = [];
+
+  try {
+    const N = 4;
+    const { cards: sampleCards, tempClones } = await collectDeckCardsWithCleanup(
+      options.nodeId,
+      N,
+      details,
+      "3D Card Deck"
+    );
+    const cardBaseW = sampleCards[0]?.width || 300;
+    const cardBaseH = sampleCards[0]?.height || 200;
+
+    const deckStyle = options.deckStyle ?? "fan";
+    const trigger = options.trigger ?? "click";
+    const duration = options.duration ?? 0.45;
+
+    const stageWidth = Math.max(560, Math.round(cardBaseW * 2.5));
+    const stageHeight = Math.max(340, cardBaseH + 160);
+    const cx = stageWidth / 2 - (deckStyle === "fan" ? 20 : 0);
+    const cy = stageHeight / 2 + (deckStyle === "wallet" ? 22 : 6);
+
+    const firstCard = sampleCards[0]!;
+    const parent = getSafeCanvasParent(firstCard);
+    const baseX = firstCard.x;
+    const baseY = firstCard.y + cardBaseH + 80;
+
+    // Helper to place all 4 deck cards into a Component state cleanly
+    const placeCard = (
+      targetVariant: ComponentNode,
+      i: number,
+      cxPos: number,
+      cyPos: number,
+      rotDeg: number,
+      scale: number,
+      opacity: number,
+      isHeroShadow: boolean
+    ) => {
+      const rotRad = (rotDeg * Math.PI) / 180;
+      const cosR = Math.cos(rotRad);
+      const sinR = Math.sin(rotRad);
+      const cardClone = (sampleCards[i] as any).clone() as SceneNode;
+      cardClone.name = `Deck Card ${i + 1}`;
+      if ("rescale" in cardClone && Math.abs(scale - 1) > 0.01) {
+        (cardClone as any).rescale(scale);
+      }
+      const cw = cardClone.width;
+      const ch = cardClone.height;
+      const tx = cxPos - (cosR * (cw / 2) - sinR * (ch / 2));
+      const ty = cyPos - (sinR * (cw / 2) + cosR * (ch / 2));
+      cardClone.relativeTransform = [
+        [cosR, -sinR, tx],
+        [sinR, cosR, ty],
+      ];
+      (cardClone as any).opacity = opacity;
+      (cardClone as any).effects = [
+        {
+          type: "DROP_SHADOW",
+          color: { r: 0, g: 0, b: 0, a: isHeroShadow ? 0.3 : 0.14 },
+          offset: { x: 0, y: isHeroShadow ? 18 : 8 },
+          radius: isHeroShadow ? 30 : 14,
+          spread: -2,
+          visible: true,
+          blendMode: "NORMAL",
+        },
+      ];
+      targetVariant.appendChild(cardClone);
+    };
+
+    const topVariants: ComponentNode[] = [];
+    const dealVariants: ComponentNode[] = [];
+    const recallVariants: ComponentNode[] = [];
+    const deckSwipeZones: Array<{ variantIdx: number; prevZone: RectangleNode; nextZone: RectangleNode }> = [];
+
+    const outOffset = Math.max(150, Math.round(cardBaseW * 0.96));
+    const stepDuration = Math.max(0.16, Number((duration * 0.55).toFixed(2)));
+
+    // 1. Resting States (Top 1..4)
+    for (let k = 0; k < N; k++) {
+      const variant = figma.createComponent();
+      variant.name = `State=Top ${k + 1}`;
+      variant.resize(stageWidth, stageHeight);
+      variant.x = baseX + k * (stageWidth + 32);
+      variant.y = baseY;
+      variant.fills = [{ type: "SOLID", color: { r: 0.95, g: 0.96, b: 0.98 } }];
+      variant.cornerRadius = 24;
+      variant.clipsContent = false;
+
+      const order: Array<{ i: number; depth: number }> = [];
+      for (let i = 0; i < N; i++) {
+        order.push({ i, depth: (i - k + N) % N });
+      }
+      order.sort((a, b) => b.depth - a.depth);
+      for (const { i, depth } of order) {
+        const scale = Math.max(0.76, 1.0 - depth * 0.065);
+        const cxPos = deckStyle === "fan" ? cx + depth * 22 : cx;
+        const cyPos = deckStyle === "fan" ? cy - depth * 6 : cy - depth * 20;
+        const rotDeg = deckStyle === "fan" ? depth * 4.5 : 0;
+        placeCard(variant, i, cxPos, cyPos, rotDeg, scale, Math.max(0.74, 1.0 - depth * 0.08), depth === 0);
+      }
+
+      const prevZone = figma.createRectangle();
+      prevZone.name = `Deck Swipe Prev ${k}`;
+      prevZone.resize(Math.round(cardBaseW * 0.45), cardBaseH);
+      prevZone.x = Math.round(cx - cardBaseW / 2);
+      prevZone.y = Math.round(cy - cardBaseH / 2);
+      prevZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(prevZone);
+
+      const nextZone = figma.createRectangle();
+      nextZone.name = `Deck Swipe Next ${k}`;
+      nextZone.resize(Math.round(cardBaseW * 0.55), cardBaseH);
+      nextZone.x = Math.round(cx - cardBaseW * 0.05);
+      nextZone.y = Math.round(cy - cardBaseH / 2);
+      nextZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(nextZone);
+
+      deckSwipeZones.push({ variantIdx: k, prevZone, nextZone });
+      topVariants.push(variant);
+    }
+
+    // 2. Forward Slide-Out Keyframes (Deal 1..4: top card slides wide LEFT while staying ON TOP so next card peeks out)
+    for (let k = 0; k < N; k++) {
+      const variant = figma.createComponent();
+      variant.name = `State=Deal ${k + 1}`;
+      variant.resize(stageWidth, stageHeight);
+      variant.x = baseX + k * (stageWidth + 32);
+      variant.y = baseY + stageHeight + 32;
+      variant.fills = [{ type: "SOLID", color: { r: 0.95, g: 0.96, b: 0.98 } }];
+      variant.cornerRadius = 24;
+      variant.clipsContent = false;
+
+      // Remaining cards advance smoothly one layer forward, with outgoing card k kept front-most & slid out LEFT!
+      const nextK = (k + 1) % N;
+      const order: Array<{ i: number; depth: number }> = [];
+      for (let i = 0; i < N; i++) {
+        if (i === k) continue;
+        order.push({ i, depth: (i - nextK + N) % N });
+      }
+      order.sort((a, b) => b.depth - a.depth);
+      for (const { i, depth } of order) {
+        const scale = Math.max(0.76, 1.0 - depth * 0.065);
+        const cxPos = deckStyle === "fan" ? cx + depth * 22 : cx;
+        const cyPos = deckStyle === "fan" ? cy - depth * 6 : cy - depth * 20;
+        const rotDeg = deckStyle === "fan" ? depth * 4.5 : 0;
+        placeCard(variant, i, cxPos, cyPos, rotDeg, scale, Math.max(0.74, 1.0 - depth * 0.08), depth === 0);
+      }
+      // Outgoing top card glides wide LEFT (-outOffset) on top before tucking behind!
+      placeCard(variant, k, cx - outOffset, cy - 14, -13, 0.92, 0.94, true);
+      dealVariants.push(variant);
+    }
+
+    // 3. Reverse Pull-Out Keyframes (Recall 1..4: back card slides wide RIGHT before landing on TOP)
+    for (let k = 0; k < N; k++) {
+      const variant = figma.createComponent();
+      variant.name = `State=Recall ${k + 1}`;
+      variant.resize(stageWidth, stageHeight);
+      variant.x = baseX + k * (stageWidth + 32);
+      variant.y = baseY + (stageHeight + 32) * 2;
+      variant.fills = [{ type: "SOLID", color: { r: 0.95, g: 0.96, b: 0.98 } }];
+      variant.cornerRadius = 24;
+      variant.clipsContent = false;
+
+      const prevK = (k - 1 + N) % N;
+      // Incoming prevK stays at back z-order while clearing wide RIGHT (+outOffset), then lands on top in Top (k-1)
+      placeCard(variant, prevK, cx + outOffset, cy - 14, 13, 0.92, 0.94, true);
+
+      const order: Array<{ i: number; depth: number }> = [];
+      for (let i = 0; i < N; i++) {
+        if (i === prevK) continue;
+        order.push({ i, depth: (i - k + N) % N });
+      }
+      order.sort((a, b) => b.depth - a.depth);
+      for (const { i, depth } of order) {
+        const scale = Math.max(0.76, 1.0 - depth * 0.065);
+        const cxPos = deckStyle === "fan" ? cx + depth * 22 : cx;
+        const cyPos = deckStyle === "fan" ? cy - depth * 6 : cy - depth * 20;
+        const rotDeg = deckStyle === "fan" ? depth * 4.5 : 0;
+        placeCard(variant, i, cxPos, cyPos, rotDeg, scale, Math.max(0.74, 1.0 - depth * 0.08), depth === 0);
+      }
+      recallVariants.push(variant);
+    }
+
+    tempClones.forEach((n) => {
+      try { n.remove(); } catch {}
+    });
+
+    const allVariants = [...topVariants, ...dealVariants, ...recallVariants];
+    const compSet = figma.combineAsVariants(allVariants, parent);
+    compSet.name = `3D Card Deck (${deckStyle === "fan" ? "Fan" : "Wallet"})`;
+    compSet.x = baseX;
+    compSet.y = baseY;
+    compSet.paddingLeft = 24;
+    compSet.paddingRight = 24;
+    compSet.paddingTop = 24;
+    compSet.paddingBottom = 24;
+
+    // Chain Deal k -> Top (k+1) and Recall k -> Top (k-1) via ultra-fast AFTER_TIMEOUT so sliding never swaps in place!
+    for (let k = 0; k < N; k++) {
+      const dealV = dealVariants[k];
+      const nextTopV = topVariants[(k + 1) % N];
+      if (dealV && nextTopV) {
+        try {
+          await (dealV as any).setReactionsAsync([
+            {
+              trigger: { type: "AFTER_TIMEOUT", timeout: 0.01 },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: nextTopV.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_IN_AND_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+
+      const recallV = recallVariants[k];
+      const prevTopV = topVariants[(k - 1 + N) % N];
+      if (recallV && prevTopV) {
+        try {
+          await (recallV as any).setReactionsAsync([
+            {
+              trigger: { type: "AFTER_TIMEOUT", timeout: 0.01 },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: prevTopV.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_IN_AND_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+    }
+
+    if (trigger === "auto") {
+      for (let k = 0; k < N; k++) {
+        const cur = topVariants[k];
+        const dealV = dealVariants[k];
+        if (!cur || !dealV) continue;
+        try {
+          await (cur as any).setReactionsAsync([
+            {
+              trigger: { type: "AFTER_TIMEOUT", timeout: 1.2 },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: dealV.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+    }
+
+    for (const sz of deckSwipeZones) {
+      const recallV = recallVariants[sz.variantIdx];
+      const dealV = dealVariants[sz.variantIdx];
+
+      if (recallV) {
+        const prevReactions: any[] = [
+          {
+            trigger: { type: "ON_DRAG" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: recallV.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          },
+        ];
+        if (trigger !== "auto") {
+          prevReactions.push({
+            trigger: { type: "ON_CLICK" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: recallV.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          });
+        }
+        try {
+          await (sz.prevZone as any).setReactionsAsync(prevReactions);
+        } catch (err) {
+          console.warn("[3D Presets] Card Deck Prev zone warning:", err);
+        }
+      }
+
+      if (dealV) {
+        const nextReactions: any[] = [
+          {
+            trigger: { type: "ON_DRAG" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: dealV.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          },
+        ];
+        if (trigger !== "auto") {
+          nextReactions.push({
+            trigger: { type: "ON_CLICK" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: dealV.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          });
+        }
+        try {
+          await (sz.nextZone as any).setReactionsAsync(nextReactions);
+        } catch (err) {
+          console.warn("[3D Presets] Card Deck Next zone warning:", err);
+        }
+      }
+    }
+
+    const liveInstance = topVariants[0]!.createInstance();
+    liveInstance.name = "3D Card Deck (Interactive Instance)";
+    const playground = await createPresetPlayground(
+      "🎮 3D Card Deck Playground",
+      `3D ${deckStyle.toUpperCase()} DECK`,
+      trigger === "auto"
+        ? "Auto-deals cards out & behind + drag left/right to browse manually"
+        : "Drag OR click left/right side to peel card smoothly off the deck",
+      "3D Card Deck — Interactive",
+      compSet,
+      liveInstance,
+      parent,
+      stageWidth + 60,
+      stageHeight + 110
+    );
+
+    details.push(`Created ${N}-card ${deckStyle === "fan" ? "Fanned Hand" : "Vertical Wallet"} 2-phase slide deck`);
+    details.push(
+      trigger === "auto"
+        ? `Wired 1.2s continuous slide-out deal loop + bidirectional ON_DRAG`
+        : `Wired bidirectional ON_DRAG + ON_CLICK peel-out & tuck-back (${duration}s)`
+    );
+
+    return {
+      success: true,
+      presetType: "card-deck",
+      componentSetId: compSet.id,
+      componentSetName: compSet.name,
+      instanceId: liveInstance.id,
+      playgroundId: playground.id,
+      variantsCount: allVariants.length,
+      details,
+    };
+  } catch (error: any) {
+    console.error("[3D Presets] Error in apply3DCardDeck:", error);
+    return { success: false, presetType: "card-deck", details, error: error.message || String(error) };
+  }
+}
+
+// ─── Preset 6: 3D Floating / Levitation Loop ──────────────────
+
+export async function apply3DFloatingLevitate(
+  options: Preset3DOptions = {}
+): Promise<Preset3DResult> {
+  const details: string[] = [];
+
+  try {
+    let sourceNode = await resolveTargetNode(options.nodeId);
+    if (!sourceNode) {
+      sourceNode = await createFallbackCard("Floating Card", 340, 220);
+      details.push("Created sample card on canvas for 3D Floating Levitation");
+    }
+
+    const cardWidth = sourceNode.width;
+    const cardHeight = sourceNode.height;
+    const lift = options.floatHeight ?? 22;
+    const duration = options.duration ?? 1.4;
+    const direction = options.tiltDirection === "right" ? "right" : "left";
+
+    const padding = 48 + Math.round(lift * 0.5);
+    const variantWidth = cardWidth + padding * 2;
+    const variantHeight = cardHeight + padding * 2 + 24;
+    const cx = variantWidth / 2;
+    const cy = variantHeight / 2;
+
+    const buildFloatMatrix = (angleXDeg: number, angleYDeg: number, yShift: number) => {
+      const ax = (angleXDeg * Math.PI) / 180;
+      const ay = (angleYDeg * Math.PI) / 180;
+      const a = Math.cos(ax);
+      const c = Math.sin(ax);
+      const b = -Math.sin(ay);
+      const d = Math.cos(ay);
+      const tx = cx - (a * (cardWidth / 2) + b * (cardHeight / 2));
+      const ty = (cy + yShift) - (c * (cardWidth / 2) + d * (cardHeight / 2));
+      return { a, b, c, d, tx, ty };
+    };
+
+    const sign = direction === "right" ? 1 : -1;
+    // Both ax & ay share the direction sign for crisp CCW (Left) or CW (Right) tilt + subtle 3D depth skew
+    const lowMat = buildFloatMatrix(sign * 5, sign * 2.5, Math.round(lift * 0.35));
+    const highMat = buildFloatMatrix(sign * 7, sign * 4.0, -Math.round(lift * 0.65));
+
+    // Variant 1: Float Low
+    const lowComp = figma.createComponent();
+    lowComp.name = "State=Float Low";
+    lowComp.resize(variantWidth, variantHeight);
+    lowComp.fills = [];
+    lowComp.clipsContent = false;
+
+    const lowCard = figma.createFrame();
+    lowCard.name = "Levitate Surface";
+    lowCard.resize(cardWidth, cardHeight);
+    lowCard.clipsContent = false;
+    cloneVisuals(sourceNode, lowCard);
+    lowCard.relativeTransform = [
+      [lowMat.a, lowMat.b, lowMat.tx],
+      [lowMat.c, lowMat.d, lowMat.ty],
+    ];
+    lowCard.effects = [
+      {
+        type: "DROP_SHADOW",
+        color: { r: 0, g: 0, b: 0, a: 0.24 },
+        offset: { x: 0, y: 16 },
+        radius: 26,
+        spread: -2,
+        visible: true,
+        blendMode: "NORMAL",
+      },
+    ];
+    lowComp.appendChild(lowCard);
+
+    // Variant 2: Float High
+    const highComp = figma.createComponent();
+    highComp.name = "State=Float High";
+    highComp.resize(variantWidth, variantHeight);
+    highComp.fills = [];
+    highComp.clipsContent = false;
+
+    const highCard = figma.createFrame();
+    highCard.name = "Levitate Surface";
+    highCard.resize(cardWidth, cardHeight);
+    highCard.clipsContent = false;
+    cloneVisuals(sourceNode, highCard);
+    highCard.relativeTransform = [
+      [highMat.a, highMat.b, highMat.tx],
+      [highMat.c, highMat.d, highMat.ty],
+    ];
+    highCard.effects = [
+      {
+        type: "DROP_SHADOW",
+        color: { r: 0, g: 0, b: 0, a: 0.34 },
+        offset: { x: sign * -6, y: 32 + Math.round(lift * 0.4) },
+        radius: 44,
+        spread: -4,
+        visible: true,
+        blendMode: "NORMAL",
+      },
+    ];
+    highComp.appendChild(highCard);
+
+    const parent = getSafeCanvasParent(sourceNode);
+    lowComp.x = sourceNode.x + cardWidth + 80;
+    lowComp.y = sourceNode.y;
+    highComp.x = lowComp.x + variantWidth + 40;
+    highComp.y = sourceNode.y;
+
+    const compSet = figma.combineAsVariants([lowComp, highComp], parent);
+    compSet.name = `3D Levitate — ${sourceNode.name}`;
+    compSet.x = sourceNode.x + cardWidth + 60;
+    compSet.y = sourceNode.y;
+    compSet.paddingLeft = 24;
+    compSet.paddingRight = 24;
+    compSet.paddingTop = 24;
+    compSet.paddingBottom = 24;
+
+    try {
+      await (lowComp as any).setReactionsAsync([
+        {
+          trigger: { type: "AFTER_TIMEOUT", timeout: 0.05 },
+          actions: [
+            {
+              type: "NODE",
+              destinationId: highComp.id,
+              navigation: "CHANGE_TO",
+              transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_IN_AND_OUT" } },
+            },
+          ],
+        },
+      ]);
+      await (highComp as any).setReactionsAsync([
+        {
+          trigger: { type: "AFTER_TIMEOUT", timeout: 0.05 },
+          actions: [
+            {
+              type: "NODE",
+              destinationId: lowComp.id,
+              navigation: "CHANGE_TO",
+              transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_IN_AND_OUT" } },
+            },
+          ],
+        },
+      ]);
+    } catch {}
+
+    const liveInstance = lowComp.createInstance();
+    liveInstance.name = `${sourceNode.name} (Floating Instance)`;
+    const playground = await createPresetPlayground(
+      `🎮 3D Levitate Playground — ${sourceNode.name}`,
+      "3D FLOATING LEVITATION",
+      `Auto-animating ${lift}px weightless loop (${duration}s EASE_IN_AND_OUT)`,
+      `3D Levitate — ${sourceNode.name}`,
+      compSet,
+      liveInstance,
+      parent,
+      variantWidth + 80,
+      variantHeight + 110
+    );
+
+    details.push(`Applied unit-column 3D isometric float (${lift}px lift)`);
+    details.push(`Wired continuous EASE_IN_AND_OUT levitation loop (${duration}s per half-cycle)`);
+
+    return {
+      success: true,
+      presetType: "floating-levitate",
+      componentSetId: compSet.id,
+      componentSetName: compSet.name,
+      instanceId: liveInstance.id,
+      playgroundId: playground.id,
+      variantsCount: 2,
+      details,
+    };
+  } catch (error: any) {
+    console.error("[3D Presets] Error in apply3DFloatingLevitate:", error);
+    return { success: false, presetType: "floating-levitate", details, error: error.message || String(error) };
+  }
+}
+
+// ─── Preset 7: 3D Isometric Wall / Bento Pop ──────────────────
+
+export async function apply3DIsometricWall(
+  options: Preset3DOptions = {}
+): Promise<Preset3DResult> {
+  const details: string[] = [];
+
+  try {
+    const sel = figma.currentPage.selection;
+    const count = sel.length >= 2 && sel.length <= 4 ? 4 : 6;
+    const { cards: sampleCards, tempClones } = await collectDeckCardsWithCleanup(
+      options.nodeId,
+      count,
+      details,
+      "Isometric Wall"
+    );
+    const cardBaseW = sampleCards[0]?.width || 240;
+    const cardBaseH = sampleCards[0]?.height || 160;
+
+    const wallDir = options.wallDirection ?? "left";
+    const wallAngle = Math.max(8, Math.min(38, options.tiltAngle ?? 26));
+    const gap = options.gridGap ?? 22;
+    const hoverLift = options.hoverLift ?? 20;
+    const duration = options.duration ?? 0.3;
+
+    const cols = count === 4 ? 2 : 3;
+    const rows = 2;
+
+    const firstCard = sampleCards[0]!;
+    const parent = getSafeCanvasParent(firstCard);
+    const baseX = firstCard.x;
+    const baseY = firstCard.y + cardBaseH + 80;
+
+    // Build an Interactive Hover-Pop Tile ComponentSet for the first card (or per card!)
+    const tileVariantsSets: ComponentSetNode[] = [];
+    const tileInstances: InstanceNode[] = [];
+
+    for (let i = 0; i < sampleCards.length; i++) {
+      const card = sampleCards[i]!;
+
+      const restTile = figma.createComponent();
+      restTile.name = "State=Rest";
+      restTile.resize(cardBaseW, cardBaseH);
+      restTile.fills = [];
+      restTile.clipsContent = false;
+
+      const restSurface = figma.createFrame();
+      restSurface.name = "Tile Surface";
+      restSurface.resize(cardBaseW, cardBaseH);
+      restSurface.x = 0;
+      restSurface.y = 0;
+      cloneVisuals(card as any, restSurface);
+      restSurface.effects = [
+        {
+          type: "DROP_SHADOW",
+          color: { r: 0, g: 0, b: 0, a: 0.22 },
+          offset: { x: wallDir === "left" ? 6 : -6, y: 10 },
+          radius: 16,
+          spread: -2,
+          visible: true,
+          blendMode: "NORMAL",
+        },
+      ];
+      restTile.appendChild(restSurface);
+
+      const popTile = figma.createComponent();
+      popTile.name = "State=Popped";
+      popTile.resize(cardBaseW, cardBaseH);
+      popTile.fills = [];
+      popTile.clipsContent = false;
+
+      const popSurface = figma.createFrame();
+      popSurface.name = "Tile Surface";
+      popSurface.resize(cardBaseW, cardBaseH);
+      popSurface.x = wallDir === "left" ? -Math.round(hoverLift * 0.25) : Math.round(hoverLift * 0.25);
+      popSurface.y = -hoverLift;
+      cloneVisuals(card as any, popSurface);
+      popSurface.strokes = [{ type: "SOLID", color: { r: 0.39, g: 0.4, b: 0.95 }, opacity: 0.85 }];
+      popSurface.strokeWeight = 2;
+      popSurface.effects = [
+        {
+          type: "DROP_SHADOW",
+          color: { r: 0.31, g: 0.27, b: 0.9, a: 0.5 },
+          offset: { x: wallDir === "left" ? 12 : -12, y: 18 + hoverLift * 0.4 },
+          radius: 28,
+          spread: 0,
+          visible: true,
+          blendMode: "NORMAL",
+        },
+      ];
+      popTile.appendChild(popSurface);
+
+      restTile.x = baseX + i * (cardBaseW + 24);
+      restTile.y = baseY;
+      popTile.x = restTile.x;
+      popTile.y = restTile.y + cardBaseH + hoverLift + 24;
+
+      const tileSet = figma.combineAsVariants([restTile, popTile], parent);
+      tileSet.name = `Isometric Tile ${i + 1}`;
+      tileSet.x = baseX + i * (tileSet.width + 24);
+      tileSet.y = baseY;
+      tileSet.paddingTop = hoverLift + 16;
+      tileSet.paddingBottom = 16;
+      tileSet.paddingLeft = 16;
+      tileSet.paddingRight = 16;
+
+      let hoverWired = false;
+      try {
+        await (restTile as any).setReactionsAsync([
+          {
+            trigger: { type: "ON_HOVER" },
+            actions: [
+              {
+                type: "NODE",
+                destinationId: popTile.id,
+                navigation: "CHANGE_TO",
+                transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+              },
+            ],
+          },
+        ]);
+        hoverWired = true;
+      } catch (hoverErr) {
+        console.warn(`[3D Presets] Isometric tile ${i + 1} ON_HOVER warning:`, hoverErr);
+      }
+
+      if (!hoverWired) {
+        try {
+          await (restTile as any).setReactionsAsync([
+            {
+              trigger: { type: "MOUSE_ENTER" },
+              actions: [
+                {
+                  type: "NODE",
+                  destinationId: popTile.id,
+                  navigation: "CHANGE_TO",
+                  transition: { type: "SMART_ANIMATE", duration, easing: { type: "EASE_OUT" } },
+                },
+              ],
+            },
+          ]);
+        } catch {}
+      }
+
+      tileVariantsSets.push(tileSet);
+      tileInstances.push(restTile.createInstance());
+    }
+
+    tempClones.forEach((n) => {
+      try { n.remove(); } catch {}
+    });
+
+    // Build flat Bento Grid Container, then tilt it with exact unit-column isometric matrix!
+    const gridPad = hoverLift + 26;
+    const cellW = cardBaseW + gap;
+    const cellH = cardBaseH + gap;
+    const gridW = cols * cardBaseW + (cols - 1) * gap + gridPad * 2;
+    const gridH = rows * cardBaseH + (rows - 1) * gap + gridPad * 2;
+
+    const gridPlane = figma.createFrame();
+    gridPlane.name = "Isometric Bento Plane";
+    gridPlane.resize(gridW, gridH);
+    gridPlane.cornerRadius = 24;
+    gridPlane.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.06 }];
+    gridPlane.strokes = [{ type: "SOLID", color: { r: 0.58, g: 0.64, b: 0.72 }, opacity: 0.22 }];
+    gridPlane.strokeWeight = 1;
+    gridPlane.clipsContent = false;
+
+    for (let i = 0; i < tileInstances.length; i++) {
+      const inst = tileInstances[i]!;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      inst.x = gridPad + col * cellW;
+      inst.y = gridPad + row * cellH;
+      gridPlane.appendChild(inst);
+    }
+
+    // Unit-column Isometric Projection Matrix matching Live Preview identically!
+    const sign = wallDir === "right" ? 1 : -1;
+    const ax = (sign * wallAngle * Math.PI) / 180;
+    const ay = (sign * Math.round(wallAngle * 1.2) * Math.PI) / 180;
+    const a = Math.cos(ax);
+    const c = Math.sin(ax);
+    const b = -Math.sin(ay);
+    const d = Math.cos(ay);
+
+    // Exact transformed bounding box so the entire isometric grid fits comfortably inside the stage
+    const corners = [
+      [0, 0],
+      [gridW, 0],
+      [0, gridH],
+      [gridW, gridH],
+    ].map(([px, py]) => [a * px! + b * py!, c * px! + d * py!] as const);
+    const minX = Math.min(...corners.map((pt) => pt[0]));
+    const maxX = Math.max(...corners.map((pt) => pt[0]));
+    const minY = Math.min(...corners.map((pt) => pt[1]));
+    const maxY = Math.max(...corners.map((pt) => pt[1]));
+    const projW = Math.ceil(maxX - minX);
+    const projH = Math.ceil(maxY - minY);
+
+    const stageW = projW + 140;
+    const stageH = projH + 170;
+    const stage = figma.createFrame();
+    stage.name = `🎮 3D Isometric Wall Playground (${cols}×${rows})`;
+    stage.resize(stageW, stageH);
+    stage.x = baseX;
+    stage.y = baseY + (tileVariantsSets[0]?.height || 300) + 60;
+    stage.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.08, b: 0.13 } }];
+    stage.cornerRadius = 24;
+    stage.clipsContent = true;
+
+    const tx = stageW / 2 - (a * (gridW / 2) + b * (gridH / 2));
+    const ty = stageH / 2 + 24 - (c * (gridW / 2) + d * (gridH / 2));
+    stage.appendChild(gridPlane);
+    gridPlane.relativeTransform = [
+      [a, b, tx],
+      [c, d, ty],
+    ];
+
+    try {
+      const fontBold = await loadFont("Inter", "Bold");
+      const fontRegular = await loadFont("Inter", "Regular");
+      const badge = figma.createText();
+      badge.fontName = fontBold;
+      badge.characters = "3D ISOMETRIC BENTO WALL";
+      badge.fontSize = 10;
+      badge.fills = [{ type: "SOLID", color: { r: 0.45, g: 0.65, b: 1 } }];
+      badge.x = 24;
+      badge.y = 20;
+      stage.appendChild(badge);
+
+      const hint = figma.createText();
+      hint.fontName = fontRegular;
+      hint.characters = `Hover any card in Prototype mode to pop it ${hoverLift}px out of the isometric grid`;
+      hint.fontSize = 11;
+      hint.fills = [{ type: "SOLID", color: { r: 0.6, g: 0.65, b: 0.75 } }];
+      hint.x = 24;
+      hint.y = 36;
+      stage.appendChild(hint);
+    } catch {}
+
+    parent.appendChild(stage);
+
+    try {
+      const existingFlows = figma.currentPage.flowStartingPoints || [];
+      figma.currentPage.flowStartingPoints = [
+        ...existingFlows.filter((f) => f.nodeId !== stage.id),
+        { nodeId: stage.id, name: `3D Isometric Wall (${cols}×${rows})` },
+      ];
+    } catch {}
+
+    figma.currentPage.selection = [stage];
+    figma.viewport.scrollAndZoomIntoView([stage]);
+
+    details.push(`Arranged ${sampleCards.length} cards into a ${cols}×${rows} 3D Isometric Wall (${wallDir})`);
+    details.push(`Wired ON_HOVER -> CHANGE_TO State=Popped (+${hoverLift}px Smart Animate) on all ${sampleCards.length} tiles`);
+
+    return {
+      success: true,
+      presetType: "isometric-wall",
+      componentSetId: tileVariantsSets[0]?.id,
+      componentSetName: `${cols}×${rows} Isometric Wall`,
+      instanceId: stage.id,
+      playgroundId: stage.id,
+      variantsCount: sampleCards.length * 2,
+      details,
+    };
+  } catch (error: any) {
+    console.error("[3D Presets] Error in apply3DIsometricWall:", error);
+    return { success: false, presetType: "isometric-wall", details, error: error.message || String(error) };
+  }
+}
+
 // ─── Dispatcher ──────────────────────────────────────────────
 
 export async function apply3DPreset(
-  presetType: "hover-tilt" | "card-flip" | "cylindrical-carousel",
+  presetType: Preset3DType,
   options: Preset3DOptions = {}
 ): Promise<Preset3DResult> {
   switch (presetType) {
@@ -997,6 +2101,14 @@ export async function apply3DPreset(
       return apply3DCardFlip(options);
     case "cylindrical-carousel":
       return apply3DCylindricalCarousel(options);
+    case "coverflow":
+      return apply3DCoverflow(options);
+    case "card-deck":
+      return apply3DCardDeck(options);
+    case "floating-levitate":
+      return apply3DFloatingLevitate(options);
+    case "isometric-wall":
+      return apply3DIsometricWall(options);
     default:
       return {
         success: false,
@@ -1005,6 +2117,115 @@ export async function apply3DPreset(
         error: `Unknown 3D preset: ${presetType}`,
       };
   }
+}
+
+// ─── Shared Deck & Playground Helpers ────────────────────────
+
+function getSafeCanvasParent(node: SceneNode): BaseNode & ChildrenMixin {
+  const raw = node.parent;
+  if (raw && (raw.type === "PAGE" || raw.type === "SECTION" || raw.type === "FRAME")) {
+    return raw as any;
+  }
+  return figma.currentPage;
+}
+
+async function collectDeckCardsWithCleanup(
+  nodeId: string | undefined,
+  targetCount: number,
+  details: string[],
+  label: string
+): Promise<{ cards: SceneNode[]; tempClones: SceneNode[] }> {
+  const sel = figma.currentPage.selection;
+  const cards: SceneNode[] = [];
+  const tempClones: SceneNode[] = [];
+
+  if (sel.length >= 2) {
+    const picked = [...sel].slice(0, targetCount);
+    for (const item of picked) {
+      cards.push(item);
+    }
+    details.push(`Using ${picked.length} selected cards for ${label}`);
+  } else {
+    const single = await resolveTargetNode(nodeId);
+    if (single) {
+      cards.push(single);
+      details.push(`Duplicated "${single.name}" into ${targetCount} items for ${label}`);
+    } else {
+      const demos = await createPolaroidCards(targetCount);
+      details.push(`Generated ${targetCount} sample cards for ${label}`);
+      return { cards: demos, tempClones: demos };
+    }
+  }
+
+  let idx = 0;
+  while (cards.length < targetCount) {
+    const clone = (cards[idx % cards.length] as any).clone() as SceneNode;
+    cards.push(clone);
+    tempClones.push(clone);
+    idx++;
+  }
+  return { cards: cards.slice(0, targetCount), tempClones };
+}
+
+async function createPresetPlayground(
+  playgroundName: string,
+  badgeText: string,
+  hintText: string,
+  flowName: string,
+  compSet: ComponentSetNode,
+  instance: InstanceNode,
+  parent: BaseNode & ChildrenMixin,
+  width: number,
+  height: number
+): Promise<FrameNode> {
+  const playground = figma.createFrame();
+  playground.name = playgroundName;
+  playground.resize(width, height);
+  playground.x = compSet.x;
+  playground.y = compSet.y + compSet.height + 60;
+  playground.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.1, b: 0.15 } }];
+  playground.cornerRadius = 20;
+  playground.clipsContent = true;
+
+  try {
+    const fontBold = await loadFont("Inter", "Bold");
+    const fontRegular = await loadFont("Inter", "Regular");
+
+    const badge = figma.createText();
+    badge.fontName = fontBold;
+    badge.characters = badgeText;
+    badge.fontSize = 10;
+    badge.fills = [{ type: "SOLID", color: { r: 0.4, g: 0.65, b: 1 } }];
+    badge.x = 24;
+    badge.y = 20;
+    playground.appendChild(badge);
+
+    const hint = figma.createText();
+    hint.fontName = fontRegular;
+    hint.characters = hintText;
+    hint.fontSize = 11;
+    hint.fills = [{ type: "SOLID", color: { r: 0.6, g: 0.65, b: 0.75 } }];
+    hint.x = 24;
+    hint.y = 36;
+    playground.appendChild(hint);
+  } catch {}
+
+  instance.x = 30;
+  instance.y = 70;
+  playground.appendChild(instance);
+  parent.appendChild(playground);
+
+  try {
+    const existingFlows = figma.currentPage.flowStartingPoints || [];
+    figma.currentPage.flowStartingPoints = [
+      ...existingFlows.filter((f) => f.nodeId !== playground.id),
+      { nodeId: playground.id, name: flowName },
+    ];
+  } catch {}
+
+  figma.currentPage.selection = [instance];
+  figma.viewport.scrollAndZoomIntoView([compSet, playground]);
+  return playground;
 }
 
 // ─── Helper Functions ────────────────────────────────────────

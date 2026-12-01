@@ -12,7 +12,7 @@
  * - Interactive hover & flip testing right inside the panel before applying to canvas
  */
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { useFigmaMessages } from "../hooks/useFigmaMessages";
 
 interface SelectedNodeInfo {
@@ -32,6 +32,15 @@ interface AvailableFrameInfo {
   height: number;
 }
 
+type PresetType =
+  | "hover-tilt"
+  | "card-flip"
+  | "cylindrical-carousel"
+  | "coverflow"
+  | "card-deck"
+  | "floating-levitate"
+  | "isometric-wall";
+
 export const Presets3DView: React.FC = () => {
   const { sendMessage } = useFigmaMessages();
 
@@ -41,7 +50,7 @@ export const Presets3DView: React.FC = () => {
   const [availableFrames, setAvailableFrames] = useState<AvailableFrameInfo[]>([]);
 
   // Active preset
-  const [presetType, setPresetType] = useState<"hover-tilt" | "card-flip" | "cylindrical-carousel">("hover-tilt");
+  const [presetType, setPresetType] = useState<PresetType>("hover-tilt");
 
   // Options: Tilt
   const [tiltDirection, setTiltDirection] = useState<"left" | "right" | "forward" | "center">("left");
@@ -55,17 +64,50 @@ export const Presets3DView: React.FC = () => {
   const [backNodeId, setBackNodeId] = useState<string | null>(null);
   const [backNodeName, setBackNodeName] = useState<string | null>(null);
   const [backPreviewUrl, setBackPreviewUrl] = useState<string | null>(null);
+  const [showFlipHint, setShowFlipHint] = useState<boolean>(false);
 
   // Options: Carousel
   const [carouselRadiusX, setCarouselRadiusX] = useState<number>(360);
   const [carouselRadiusY, setCarouselRadiusY] = useState<number>(110);
   const [carouselDuration, setCarouselDuration] = useState<number>(0.85);
 
+  // Options: Coverflow
+  const [coverflowSpread, setCoverflowSpread] = useState<number>(360);
+  const [coverflowDuration, setCoverflowDuration] = useState<number>(0.45);
+  const [coverflowAutoPlay, setCoverflowAutoPlay] = useState<boolean>(false);
+  const [coverflowFocus, setCoverflowFocus] = useState<number>(0);
+
+  // Options: Card Deck
+  const [deckStyle, setDeckStyle] = useState<"fan" | "wallet">("fan");
+  const [deckTrigger, setDeckTrigger] = useState<"click" | "auto">("click");
+  const [deckDuration, setDeckDuration] = useState<number>(0.45);
+  const [deckTopIdx, setDeckTopIdx] = useState<number>(0);
+  const [deckSlideOut, setDeckSlideOut] = useState<{
+    cardIdx: number;
+    dir: "next" | "prev";
+    phase: "out" | "in";
+  } | null>(null);
+
+  // Options: Floating Levitate
+  const [floatHeight, setFloatHeight] = useState<number>(22);
+  const [floatDuration, setFloatDuration] = useState<number>(1.4);
+  const [floatPhase, setFloatPhase] = useState<number>(0);
+
+  // Options: Isometric Wall
+  const [wallDirection, setWallDirection] = useState<"left" | "right">("left");
+  const [wallAngle, setWallAngle] = useState<number>(26);
+  const [gridGap, setGridGap] = useState<number>(22);
+  const [hoverLift, setHoverLift] = useState<number>(20);
+  const [hoveredTileIdx, setHoveredTileIdx] = useState<number | null>(null);
+
   // Live Interactive Preview State
   const [isPreviewHovered, setIsPreviewHovered] = useState<boolean>(false);
   const [isCardFlipped, setIsCardFlipped] = useState<boolean>(false);
   const [autoTiltActive, setAutoTiltActive] = useState<boolean>(false);
   const [carouselAngle, setCarouselAngle] = useState<number>(0);
+  const [dragStartPos, setDragStartPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [didDragGesture, setDidDragGesture] = useState<boolean>(false);
 
   // Status
   const [isApplying, setIsApplying] = useState<boolean>(false);
@@ -124,24 +166,62 @@ export const Presets3DView: React.FC = () => {
     return () => window.removeEventListener("message", handleMessage);
   }, []);
 
-  // Real-time animation loop for 3D Carousel preview
+  // Real-time animation loop for 3D Carousel & Floating Levitate previews
   useEffect(() => {
-    if (presetType !== "cylindrical-carousel") return;
+    if (presetType !== "cylindrical-carousel" && presetType !== "floating-levitate") return;
     let animId: number;
     let lastTime = performance.now();
 
     const step = (now: number) => {
       const dt = now - lastTime;
       lastTime = now;
-      // Full circle in carouselDuration * 4 seconds in preview
-      const speed = (2 * Math.PI) / (Math.max(0.4, carouselDuration) * 4500);
-      setCarouselAngle((prev) => (prev + dt * speed) % (2 * Math.PI));
+      if (presetType === "cylindrical-carousel") {
+        const speed = (2 * Math.PI) / (Math.max(0.4, carouselDuration) * 4500);
+        setCarouselAngle((prev) => (prev + dt * speed) % (2 * Math.PI));
+      } else {
+        const speed = (2 * Math.PI) / (Math.max(0.6, floatDuration) * 2000);
+        setFloatPhase((prev) => (prev + dt * speed) % (2 * Math.PI));
+      }
       animId = requestAnimationFrame(step);
     };
 
     animId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(animId);
-  }, [presetType, carouselDuration]);
+  }, [presetType, carouselDuration, floatDuration]);
+
+  const triggerDeckStep = (dir: "next" | "prev") => {
+    if (deckSlideOut) return;
+    const halfMs = Math.max(140, Math.round(deckDuration * 500));
+    if (dir === "next") {
+      const movingCard = deckTopIdx;
+      setDeckSlideOut({ cardIdx: movingCard, dir: "next", phase: "out" });
+      setTimeout(() => {
+        setDeckTopIdx((prev) => (prev + 1) % 4);
+        setDeckSlideOut({ cardIdx: movingCard, dir: "next", phase: "in" });
+        setTimeout(() => setDeckSlideOut(null), halfMs);
+      }, halfMs);
+    } else {
+      const prevCard = (deckTopIdx + 3) % 4;
+      setDeckSlideOut({ cardIdx: prevCard, dir: "prev", phase: "out" });
+      setTimeout(() => {
+        setDeckTopIdx(prevCard);
+        setDeckSlideOut({ cardIdx: prevCard, dir: "prev", phase: "in" });
+        setTimeout(() => setDeckSlideOut(null), halfMs);
+      }, halfMs);
+    }
+  };
+
+  // Auto-cycle for Coverflow & Card Deck when enabled
+  useEffect(() => {
+    if (presetType === "coverflow" && coverflowAutoPlay) {
+      const id = setInterval(() => setCoverflowFocus((p) => (p + 1) % 5), 1400);
+      return () => clearInterval(id);
+    }
+    if (presetType === "card-deck" && deckTrigger === "auto") {
+      const id = setInterval(() => triggerDeckStep("next"), 1400);
+      return () => clearInterval(id);
+    }
+  }, [presetType, coverflowAutoPlay, deckTrigger, deckTopIdx, deckDuration]);
 
   // Auto-tilt timer toggle
   useEffect(() => {
@@ -156,6 +236,21 @@ export const Presets3DView: React.FC = () => {
     setIsApplying(true);
     setResult(null);
 
+    const activeDuration =
+      presetType === "hover-tilt"
+        ? tiltDuration
+        : presetType === "card-flip"
+          ? flipDuration
+          : presetType === "coverflow"
+            ? coverflowDuration
+            : presetType === "card-deck"
+              ? deckDuration
+              : presetType === "floating-levitate"
+                ? floatDuration
+                : presetType === "isometric-wall"
+                  ? 0.3
+                  : carouselDuration;
+
     sendMessage({
       type: "EXECUTE_APPLY_3D_PRESET",
       payload: {
@@ -165,21 +260,21 @@ export const Presets3DView: React.FC = () => {
           backNodeId: backStyle === "custom" ? backNodeId || undefined : undefined,
           backStyle,
           tiltDirection,
-          tiltAngle,
-          trigger: flipTrigger,
-          duration:
-            presetType === "hover-tilt"
-              ? tiltDuration
-              : presetType === "card-flip"
-                ? flipDuration
-                : carouselDuration,
-          radiusX: carouselRadiusX,
+          tiltAngle: presetType === "isometric-wall" ? wallAngle : tiltAngle,
+          trigger: presetType === "card-deck" ? deckTrigger : flipTrigger,
+          duration: activeDuration,
+          radiusX: presetType === "coverflow" ? coverflowSpread : carouselRadiusX,
           radiusY: carouselRadiusY,
+          deckStyle,
+          floatHeight,
+          wallDirection,
+          gridGap,
+          hoverLift,
+          autoPlay: coverflowAutoPlay,
         },
       },
     });
   };
-  const handleApply = handleApplyPreset;
 
   const handleSelectBackFrame = (id: string) => {
     if (!id) {
@@ -356,10 +451,14 @@ export const Presets3DView: React.FC = () => {
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: "10px", color: "var(--text-secondary)" }}>
-                {selectedNode
-                  ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
-                  : "A demo card will be created"}
+              <span style={{ fontSize: "10px", color: "var(--text-secondary)", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden", maxWidth: "210px" }}>
+                {presetType === "card-flip" && selectedNode
+                  ? backStyle === "custom" && backNodeName
+                    ? `Front + Back ("${backNodeName}")`
+                    : "Front only • Shift+Click 2 cards for custom back"
+                  : selectedNode
+                    ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
+                    : "A demo card will be created"}
               </span>
             </div>
           </div>
@@ -379,84 +478,50 @@ export const Presets3DView: React.FC = () => {
           </button>
         </div>
 
-        {/* Preset Selector Tabs */}
-        <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
+        {/* Preset Selector Grid (7 Popular 3D Presets) */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "5px", flexShrink: 0 }}>
           <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
             Choose 3D Preset
           </span>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
-            {/* Card 1: Hover Tilt */}
-            <div
-              onClick={() => setPresetType("hover-tilt")}
-              style={{
-                padding: "8px 6px",
-                background: presetType === "hover-tilt" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-                border: `1.5px solid ${presetType === "hover-tilt" ? "#6366F1" : "var(--border-default)"}`,
-                borderRadius: "var(--radius-md)",
-                cursor: "pointer",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                textAlign: "center",
-                gap: "4px",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <span style={{ fontSize: "18px" }}>🎯</span>
-              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Hover Tilt</span>
-              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-                Tactile tilt
-              </span>
-            </div>
-
-            {/* Card 2: Card Flip */}
-            <div
-              onClick={() => setPresetType("card-flip")}
-              style={{
-                padding: "8px 6px",
-                background: presetType === "card-flip" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-                border: `1.5px solid ${presetType === "card-flip" ? "#6366F1" : "var(--border-default)"}`,
-                borderRadius: "var(--radius-md)",
-                cursor: "pointer",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                textAlign: "center",
-                gap: "4px",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <span style={{ fontSize: "18px" }}>💳</span>
-              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Card Flip</span>
-              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-                Front / Back
-              </span>
-            </div>
-
-            {/* Card 3: Cylindrical Carousel */}
-            <div
-              onClick={() => setPresetType("cylindrical-carousel")}
-              style={{
-                padding: "8px 6px",
-                background: presetType === "cylindrical-carousel" ? "rgba(99, 102, 241, 0.16)" : "var(--bg-secondary)",
-                border: `1.5px solid ${presetType === "cylindrical-carousel" ? "#6366F1" : "var(--border-default)"}`,
-                borderRadius: "var(--radius-md)",
-                cursor: "pointer",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                textAlign: "center",
-                gap: "4px",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <span style={{ fontSize: "18px" }}>🎡</span>
-              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Carousel</span>
-              <span style={{ fontSize: "9px", color: "var(--text-secondary)", lineHeight: 1.2 }}>
-                3D Cylinder
-              </span>
-            </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "5px" }}>
+            {(
+              [
+                { id: "hover-tilt", icon: "🎯", title: "Hover Tilt", sub: "Tactile" },
+                { id: "card-flip", icon: "💳", title: "Card Flip", sub: "2-Sided" },
+                { id: "cylindrical-carousel", icon: "🎡", title: "Carousel", sub: "3D Ring" },
+                { id: "coverflow", icon: "🗂️", title: "Coverflow", sub: "Hero Fan" },
+                { id: "card-deck", icon: "🃏", title: "Card Deck", sub: "Stack/Fan" },
+                { id: "floating-levitate", icon: "✨", title: "Levitate", sub: "Auto Float" },
+                { id: "isometric-wall", icon: "📐", title: "Iso Wall", sub: "Bento Pop" },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.id}
+                onClick={() => setPresetType(item.id)}
+                style={{
+                  padding: "6px 3px",
+                  background: presetType === item.id ? "rgba(99, 102, 241, 0.18)" : "var(--bg-secondary)",
+                  border: `1.5px solid ${presetType === item.id ? "#6366F1" : "var(--border-default)"}`,
+                  borderRadius: "var(--radius-sm)",
+                  cursor: "pointer",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  textAlign: "center",
+                  gap: "2px",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                <span style={{ fontSize: "15px" }}>{item.icon}</span>
+                <span style={{ fontSize: "9.5px", fontWeight: 600, color: "var(--text-primary)", whiteSpace: "nowrap" }}>
+                  {item.title}
+                </span>
+                <span style={{ fontSize: "8px", color: "var(--text-secondary)", lineHeight: 1.1 }}>
+                  {item.sub}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -542,7 +607,32 @@ export const Presets3DView: React.FC = () => {
             <>
               <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Back Face Design</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Back Face Design</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFlipHint((prev) => !prev)}
+                      title="Select 2 frames on canvas (Shift+Click Front & Back) to flip between your own Front & Back cards!"
+                      style={{
+                        width: "15px",
+                        height: "15px",
+                        borderRadius: "50%",
+                        border: "1px solid rgba(129, 140, 248, 0.55)",
+                        background: showFlipHint ? "rgba(99, 102, 241, 0.35)" : "rgba(99, 102, 241, 0.14)",
+                        color: "#A5B4FC",
+                        fontSize: "9.5px",
+                        fontWeight: 700,
+                        lineHeight: 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      i
+                    </button>
+                  </div>
                   {selectedNode && backNodeId && backStyle === "custom" && (
                     <button
                       onClick={handleSwapFrontBack}
@@ -562,6 +652,28 @@ export const Presets3DView: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {(showFlipHint || !backNodeId) && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: "6px",
+                      padding: "6px 8px",
+                      borderRadius: "5px",
+                      background: "rgba(99, 102, 241, 0.1)",
+                      border: "1px solid rgba(99, 102, 241, 0.25)",
+                      fontSize: "9.5px",
+                      color: "#C7D2FE",
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    <span style={{ flexShrink: 0 }}>ℹ️</span>
+                    <span>
+                      <strong>2-Sided Flip:</strong> Hold <strong>Shift</strong> &amp; select 2 cards (1st = Front, 2nd = Back), or choose <strong>Custom</strong> below to pick a back frame.
+                    </span>
+                  </div>
+                )}
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "4px" }}>
                   {(
@@ -720,6 +832,256 @@ export const Presets3DView: React.FC = () => {
               </div>
             </>
           )}
+
+          {presetType === "coverflow" && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Deck Spread Width</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{coverflowSpread}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="240"
+                  max="480"
+                  step="20"
+                  value={coverflowSpread}
+                  onChange={(e) => setCoverflowSpread(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Slide Speed</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{coverflowDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.25"
+                  max="0.8"
+                  step="0.05"
+                  value={coverflowDuration}
+                  onChange={(e) => setCoverflowDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-secondary)" }}>Auto-Advance Loop</span>
+                <input
+                  type="checkbox"
+                  checked={coverflowAutoPlay}
+                  onChange={(e) => setCoverflowAutoPlay(e.target.checked)}
+                  style={{ cursor: "pointer", width: "14px", height: "14px", accentColor: "#6366F1" }}
+                />
+              </div>
+            </>
+          )}
+
+          {presetType === "card-deck" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Stack Style</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["fan", "wallet"] as const).map((st) => (
+                    <button
+                      key={st}
+                      onClick={() => setDeckStyle(st)}
+                      style={{
+                        padding: "3px 8px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: deckStyle === st ? "#6366F1" : "var(--bg-tertiary)",
+                        color: deckStyle === st ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {st === "fan" ? "Fanned Hand" : "Wallet Stack"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Advance Trigger</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["click", "auto"] as const).map((tr) => (
+                    <button
+                      key={tr}
+                      onClick={() => setDeckTrigger(tr)}
+                      style={{
+                        padding: "3px 8px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: deckTrigger === tr ? "#6366F1" : "var(--bg-tertiary)",
+                        color: deckTrigger === tr ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {tr === "click" ? "On Click" : "Auto Loop"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Deal Duration</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{deckDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.25"
+                  max="0.8"
+                  step="0.05"
+                  value={deckDuration}
+                  onChange={(e) => setDeckDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
+
+          {presetType === "floating-levitate" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Float Angle</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["left", "right"] as const).map((dir) => (
+                    <button
+                      key={dir}
+                      onClick={() => setTiltDirection(dir)}
+                      style={{
+                        padding: "3px 10px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: tiltDirection === dir ? "#6366F1" : "var(--bg-tertiary)",
+                        color: tiltDirection === dir ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {dir}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Levitation Lift</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{floatHeight}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="10"
+                  max="40"
+                  step="2"
+                  value={floatHeight}
+                  onChange={(e) => setFloatHeight(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Float Cycle Speed</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{floatDuration}s</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.8"
+                  max="2.5"
+                  step="0.1"
+                  value={floatDuration}
+                  onChange={(e) => setFloatDuration(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
+
+          {presetType === "isometric-wall" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Wall Direction</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {(["left", "right"] as const).map((dir) => (
+                    <button
+                      key={dir}
+                      onClick={() => setWallDirection(dir)}
+                      style={{
+                        padding: "3px 10px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        textTransform: "capitalize",
+                        cursor: "pointer",
+                        background: wallDirection === dir ? "#6366F1" : "var(--bg-tertiary)",
+                        color: wallDirection === dir ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {dir}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Isometric Angle</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{wallAngle}°</span>
+                </div>
+                <input
+                  type="range"
+                  min="8"
+                  max="36"
+                  step="2"
+                  value={wallAngle}
+                  onChange={(e) => setWallAngle(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Grid Spacing</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{gridGap}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="12"
+                  max="40"
+                  step="2"
+                  value={gridGap}
+                  onChange={(e) => setGridGap(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px" }}>
+                  <span style={{ color: "var(--text-secondary)" }}>Hover Pop Elevation</span>
+                  <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{hoverLift}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="10"
+                  max="36"
+                  step="2"
+                  value={hoverLift}
+                  onChange={(e) => setHoverLift(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: "#6366F1", cursor: "pointer" }}
+                />
+              </div>
+            </>
+          )}
         </div>
 
         {/* Action Button */}
@@ -754,7 +1116,15 @@ export const Presets3DView: React.FC = () => {
                   ? "Apply 3D Hover Tilt to Selection"
                   : presetType === "card-flip"
                     ? "Apply 3D Card Flip to Selection"
-                    : "Create 3D Cylindrical Carousel"}
+                    : presetType === "cylindrical-carousel"
+                      ? "Create 3D Cylindrical Carousel"
+                      : presetType === "coverflow"
+                        ? "Create 3D Coverflow Showcase"
+                        : presetType === "card-deck"
+                          ? "Create 3D Swipeable Card Deck"
+                          : presetType === "floating-levitate"
+                            ? "Apply 3D Floating Levitation"
+                            : "Create 3D Isometric Bento Wall"}
               </span>
             </>
           )}
@@ -848,7 +1218,15 @@ export const Presets3DView: React.FC = () => {
               ? isPreviewHovered ? `Tilted (${tiltAngle}° ${tiltDirection})` : "Hover card to test tilt"
               : presetType === "card-flip"
                 ? isCardFlipped ? "Viewing Back Face" : "Viewing Front Face"
-                : `Rotating (${carouselDuration}s loop)`}
+                : presetType === "cylindrical-carousel"
+                  ? `Rotating (${carouselDuration}s loop)`
+                  : presetType === "coverflow"
+                    ? `Drag or click slides (${coverflowFocus + 1} / 5 focused)`
+                    : presetType === "card-deck"
+                      ? `Drag or click deck (${deckStyle === "fan" ? "Fanned" : "Wallet"} • Card ${deckTopIdx + 1})`
+                      : presetType === "floating-levitate"
+                        ? `Levitating (${floatHeight}px • ${floatDuration}s)`
+                        : `Hover any tile to pop (${wallAngle}° ${wallDirection} iso)`}
           </span>
         </div>
 
@@ -1304,6 +1682,558 @@ export const Presets3DView: React.FC = () => {
             </div>
           )}
 
+          {/* 3D Coverflow Showcase Live Preview (Supports Drag-to-Swipe & Click-to-Focus) */}
+          {presetType === "coverflow" && (() => {
+            const aspect = tiltCardH > 0 ? tiltCardW / tiltCardH : 1.3;
+            const cardH = Math.min(185, Math.max(115, Math.round(tiltCardH * 1.15)));
+            const cardW = Math.min(185, Math.max(88, Math.round(cardH * aspect)));
+            const spreadFactor = coverflowSpread / 360;
+            const spreadX = Math.round(cardW * 0.62 * spreadFactor);
+            const coverflowItems = carouselMiniCards.slice(0, 5);
+
+            return (
+              <div
+                onPointerDown={(e) => {
+                  setDragStartPos({ x: e.clientX, y: e.clientY });
+                  setDragOffset({ x: 0, y: 0 });
+                  setDidDragGesture(false);
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  if (!dragStartPos) return;
+                  const dx = e.clientX - dragStartPos.x;
+                  const dy = e.clientY - dragStartPos.y;
+                  setDragOffset({ x: dx, y: dy });
+                  if (Math.hypot(dx, dy) > 6) setDidDragGesture(true);
+                }}
+                onPointerUp={(e) => {
+                  if (!dragStartPos) return;
+                  if (dragOffset.x < -26) {
+                    setCoverflowFocus((p) => (p + 1) % coverflowItems.length);
+                  } else if (dragOffset.x > 26) {
+                    setCoverflowFocus((p) => (p + coverflowItems.length - 1) % coverflowItems.length);
+                  }
+                  setDragStartPos(null);
+                  setDragOffset({ x: 0, y: 0 });
+                  try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+                }}
+                onPointerCancel={() => {
+                  setDragStartPos(null);
+                  setDragOffset({ x: 0, y: 0 });
+                }}
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  height: "360px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: dragStartPos ? "grabbing" : "grab",
+                  touchAction: "none",
+                }}
+              >
+                {coverflowItems.map((item, idx) => {
+                  const total = coverflowItems.length;
+                  let offset = (idx - coverflowFocus + total) % total;
+                  if (offset > Math.floor(total / 2)) offset -= total;
+                  const abs = Math.abs(offset);
+                  const dragNudge = dragStartPos ? dragOffset.x * (offset === 0 ? 0.55 : 0.35) : 0;
+                  const xShift = offset * spreadX * (1 - abs * 0.08) + dragNudge;
+                  const yShift = -abs * 6;
+                  const scale = Math.max(0.62, 1.0 - abs * 0.16);
+                  const rotDeg = -offset * 5;
+                  const opacity = offset === 0 ? 1 : abs === 2 ? 0.56 : 0.84;
+                  const zIndex = offset === 0 ? 30 : abs === 1 ? 20 : 5;
+
+                  return (
+                    <div
+                      key={`coverflow-${idx}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!didDragGesture) setCoverflowFocus(idx);
+                      }}
+                      style={{
+                        position: "absolute",
+                        width: `${cardW}px`,
+                        height: `${cardH}px`,
+                        borderRadius: "12px",
+                        overflow: "hidden",
+                        cursor: dragStartPos ? "grabbing" : offset === 0 ? "grab" : "pointer",
+                        transform: `translate3d(${xShift}px, ${yShift}px, 0) rotate(${rotDeg}deg) scale(${scale})`,
+                        opacity,
+                        zIndex,
+                        transition: dragStartPos
+                          ? "none"
+                          : `transform ${coverflowDuration}s cubic-bezier(0.22, 1, 0.36, 1), opacity ${coverflowDuration}s ease`,
+                        boxShadow:
+                          offset === 0
+                            ? "0 20px 38px -10px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(99, 102, 241, 0.55)"
+                            : "0 10px 20px -6px rgba(0, 0, 0, 0.38)",
+                        border: "1px solid rgba(255, 255, 255, 0.25)",
+                        background: selectedPreviewUrl ? "#FFFFFF" : item.color,
+                      }}
+                    >
+                      {selectedPreviewUrl ? (
+                        <div style={{ width: "100%", height: "100%", position: "relative" }}>
+                          <img
+                            src={selectedPreviewUrl}
+                            alt={selectedNode?.name || `Slide ${idx + 1}`}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                              display: "block",
+                              pointerEvents: "none",
+                            }}
+                          />
+                          {offset !== 0 && (
+                            <div
+                              style={{
+                                position: "absolute",
+                                inset: 0,
+                                background: `rgba(15, 23, 42, ${abs === 1 ? 0.14 : 0.28})`,
+                                pointerEvents: "none",
+                              }}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            background: `linear-gradient(145deg, ${item.color} 0%, #0F172A 130%)`,
+                            padding: "12px",
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "space-between",
+                            color: "#FFFFFF",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <span style={{ fontSize: "18px" }}>{item.icon}</span>
+                            <span
+                              style={{
+                                fontSize: "9px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "99px",
+                                background: "rgba(255,255,255,0.18)",
+                              }}
+                            >
+                              0{idx + 1}
+                            </span>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: "11px", fontWeight: 700, marginBottom: "2px" }}>
+                              {item.title}
+                            </div>
+                            <div style={{ fontSize: "9px", opacity: 0.78 }}>
+                              {offset === 0 ? "Drag or Next" : "Click to focus"}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {/* 3D Swipeable Card Deck Live Preview (Supports Drag-to-Deal & Click) */}
+          {presetType === "card-deck" && (() => {
+            const aspect = tiltCardH > 0 ? tiltCardW / tiltCardH : 1.3;
+            const cardH = Math.min(190, Math.max(120, Math.round(tiltCardH * 1.18)));
+            const cardW = Math.min(200, Math.max(96, Math.round(cardH * aspect)));
+
+            return (
+              <div
+                onPointerDown={(e) => {
+                  setDragStartPos({ x: e.clientX, y: e.clientY });
+                  setDragOffset({ x: 0, y: 0 });
+                  setDidDragGesture(false);
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  if (!dragStartPos) return;
+                  const dx = e.clientX - dragStartPos.x;
+                  const dy = e.clientY - dragStartPos.y;
+                  setDragOffset({ x: dx, y: dy });
+                  if (Math.hypot(dx, dy) > 6) setDidDragGesture(true);
+                }}
+                onPointerUp={(e) => {
+                  if (!dragStartPos) return;
+                  if (dragOffset.x < -22) {
+                    triggerDeckStep("next");
+                  } else if (dragOffset.x > 22) {
+                    triggerDeckStep("prev");
+                  } else if (Math.abs(dragOffset.y) > 24 || !didDragGesture) {
+                    triggerDeckStep("next");
+                  }
+                  setDragStartPos(null);
+                  setDragOffset({ x: 0, y: 0 });
+                  try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+                }}
+                onPointerCancel={() => {
+                  setDragStartPos(null);
+                  setDragOffset({ x: 0, y: 0 });
+                }}
+                style={{
+                  position: "relative",
+                  width: "340px",
+                  height: "360px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: dragStartPos ? "grabbing" : "grab",
+                  touchAction: "none",
+                }}
+              >
+                {carouselMiniCards.slice(0, 4).map((item, idx) => {
+                  const depth = (idx - deckTopIdx + 4) % 4; // 0 = front card
+                  const isFan = deckStyle === "fan";
+                  const stepSec = Math.max(0.14, Number((deckDuration * 0.5).toFixed(2)));
+                  const isAnimatingThis = deckSlideOut?.cardIdx === idx;
+                  const outDist = Math.round(cardW * 0.96);
+
+                  let dx = isFan ? depth * 18 - 22 : 0;
+                  let dy = isFan ? -depth * 5 + 8 : -depth * 15 + 22;
+                  let rot = isFan ? depth * 4.5 : 0;
+                  let scale = Math.max(0.76, 1 - depth * 0.065);
+                  let opacity = Math.max(0.74, 1 - depth * 0.08);
+                  let zIndex = 40 - depth * 10;
+
+                  if (isAnimatingThis && deckSlideOut.phase === "out") {
+                    if (deckSlideOut.dir === "next") {
+                      // Top card peels wide LEFT while staying ON TOP so the next card underneath appears!
+                      dx = -outDist;
+                      dy = -14;
+                      rot = -13;
+                      scale = 0.92;
+                      opacity = 0.94;
+                      zIndex = 60;
+                    } else {
+                      // Back card pulls wide RIGHT from behind before landing on TOP!
+                      dx = outDist;
+                      dy = -14;
+                      rot = 13;
+                      scale = 0.92;
+                      opacity = 0.94;
+                      zIndex = 5;
+                    }
+                  } else if (depth === 0 && dragStartPos) {
+                    dx += dragOffset.x * 0.85;
+                    dy += dragOffset.y * 0.45;
+                    rot += dragOffset.x * 0.09;
+                  }
+
+                  return (
+                    <div
+                      key={`deck-${idx}`}
+                      style={{
+                        position: "absolute",
+                        width: `${cardW}px`,
+                        height: `${cardH}px`,
+                        borderRadius: "12px",
+                        overflow: "hidden",
+                        transform: `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg) scale(${scale})`,
+                        opacity,
+                        zIndex,
+                        transition:
+                          depth === 0 && dragStartPos
+                            ? "none"
+                            : `transform ${stepSec}s cubic-bezier(0.22, 1, 0.36, 1), opacity ${stepSec}s ease`,
+                        boxShadow:
+                          depth === 0
+                            ? "0 18px 34px -8px rgba(0, 0, 0, 0.52)"
+                            : "0 8px 18px -6px rgba(0, 0, 0, 0.3)",
+                        border: "1px solid rgba(255, 255, 255, 0.28)",
+                        background: selectedPreviewUrl ? "#FFFFFF" : item.color,
+                      }}
+                    >
+                      {selectedPreviewUrl ? (
+                        <div style={{ width: "100%", height: "100%", position: "relative" }}>
+                          <img
+                            src={selectedPreviewUrl}
+                            alt={selectedNode?.name || `Deck Card ${idx + 1}`}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                              display: "block",
+                              pointerEvents: "none",
+                            }}
+                          />
+                          {depth > 0 && (
+                            <div
+                              style={{
+                                position: "absolute",
+                                inset: 0,
+                                background: `rgba(15, 23, 42, ${depth * 0.14})`,
+                                pointerEvents: "none",
+                              }}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            background: `linear-gradient(150deg, ${item.color} 0%, #1E293B 125%)`,
+                            padding: "14px",
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "space-between",
+                            color: "#FFFFFF",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <span style={{ fontSize: "18px" }}>{item.icon}</span>
+                            <span
+                              style={{
+                                fontSize: "9px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                background: "rgba(255,255,255,0.18)",
+                              }}
+                            >
+                              Card {idx + 1}/4
+                            </span>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: "12px", fontWeight: 700 }}>{item.title}</div>
+                            <div style={{ fontSize: "9.5px", opacity: 0.78, marginTop: "3px" }}>
+                              {depth === 0 ? "Drag or click to deal ↺" : `Depth #${depth + 1}`}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {/* 3D Floating / Levitation Loop Live Preview (Exact unit-column matrix match with Figma!) */}
+          {presetType === "floating-levitate" && (() => {
+            const wave = Math.sin(floatPhase); // -1 .. +1
+            const t = (wave + 1) / 2; // 0 (Float Low) .. 1 (Float High)
+            const liftY = Math.round(floatHeight * (0.35 - t) * 0.9);
+            const sign = tiltDirection === "right" ? 1 : -1;
+            const axDeg = sign * (5 + 2.0 * t);
+            const ayDeg = sign * (2.5 + 1.5 * t);
+            const ax = (axDeg * Math.PI) / 180;
+            const ay = (ayDeg * Math.PI) / 180;
+            const a = Math.cos(ax);
+            const c = Math.sin(ax);
+            const b = -Math.sin(ay);
+            const d = Math.cos(ay);
+            const shadowScale = 1 - t * 0.24;
+            const shadowOpacity = 0.36 - t * 0.14;
+
+            return (
+              <div
+                style={{
+                  position: "relative",
+                  width: "320px",
+                  height: "360px",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <div
+                  style={{
+                    width: `${tiltCardW}px`,
+                    height: `${tiltCardH}px`,
+                    borderRadius: "14px",
+                    overflow: "hidden",
+                    transform: `translateY(${liftY}px) matrix(${a}, ${c}, ${b}, ${d}, 0, 0)`,
+                    boxShadow: "0 22px 42px -12px rgba(0, 0, 0, 0.55)",
+                    border: "1px solid rgba(255, 255, 255, 0.35)",
+                    background: "#FFFFFF",
+                  }}
+                >
+                  {selectedPreviewUrl ? (
+                    <img
+                      src={selectedPreviewUrl}
+                      alt={selectedNode?.name || "Floating Preview"}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        display: "block",
+                        pointerEvents: "none",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        background: "linear-gradient(135deg, #0EA5E9 0%, #6366F1 100%)",
+                        padding: "20px",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "space-between",
+                        color: "#FFFFFF",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span
+                          style={{
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            letterSpacing: "0.08em",
+                            background: "rgba(255,255,255,0.2)",
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                          }}
+                        >
+                          LEVITATING
+                        </span>
+                        <span style={{ fontSize: "18px" }}>☁️</span>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "16px", fontWeight: 700, marginBottom: "4px" }}>
+                          {selectedNode ? selectedNode.name : "Floating Hero Card"}
+                        </div>
+                        <div style={{ fontSize: "11px", opacity: 0.85 }}>
+                          {floatHeight}px lift • {floatDuration}s loop
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Ground Shadow */}
+                <div
+                  style={{
+                    width: `${Math.round(tiltCardW * 0.78)}px`,
+                    height: "18px",
+                    marginTop: "26px",
+                    borderRadius: "50%",
+                    background: "radial-gradient(ellipse at center, rgba(0, 0, 0, 0.65) 0%, rgba(0, 0, 0, 0) 72%)",
+                    transform: `scale(${shadowScale})`,
+                    opacity: shadowOpacity,
+                    filter: "blur(5px)",
+                  }}
+                />
+              </div>
+            );
+          })()}
+
+          {/* 3D Isometric Bento Wall Live Preview (Exact unit-column matrix match with Figma!) */}
+          {presetType === "isometric-wall" && (() => {
+            const sign = wallDirection === "right" ? 1 : -1;
+            const ax = (sign * wallAngle * Math.PI) / 180;
+            const ay = (sign * Math.round(wallAngle * 1.2) * Math.PI) / 180;
+            const a = Math.cos(ax);
+            const c = Math.sin(ax);
+            const b = -Math.sin(ay);
+            const d = Math.cos(ay);
+
+            const aspect = tiltCardH > 0 ? tiltCardW / tiltCardH : 1.3;
+            const tileH = aspect < 1 ? 82 : Math.max(54, Math.round(82 / aspect));
+            const tileW = aspect < 1 ? Math.max(52, Math.round(82 * aspect)) : 82;
+
+            const tiles = [
+              ...carouselMiniCards.slice(0, 5),
+              { title: "Live Metrics", color: "#0D9488", icon: "📈" },
+            ];
+
+            return (
+              <div
+                style={{
+                  width: "100%",
+                  height: "360px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: `repeat(3, ${tileW}px)`,
+                    gap: `${Math.max(8, Math.round(gridGap * 0.55))}px`,
+                    padding: "16px",
+                    borderRadius: "16px",
+                    background: "rgba(255, 255, 255, 0.06)",
+                    border: "1px solid rgba(148, 163, 184, 0.25)",
+                    transform: `matrix(${a}, ${c}, ${b}, ${d}, 0, 0) scale(0.92)`,
+                    boxShadow: "0 24px 44px -16px rgba(0, 0, 0, 0.55)",
+                  }}
+                >
+                  {tiles.map((tile, idx) => {
+                    const isHovered = hoveredTileIdx === idx;
+                    return (
+                      <div
+                        key={`iso-tile-${idx}`}
+                        onMouseEnter={() => setHoveredTileIdx(idx)}
+                        onMouseLeave={() => setHoveredTileIdx(null)}
+                        style={{
+                          width: `${tileW}px`,
+                          height: `${tileH}px`,
+                          borderRadius: "10px",
+                          overflow: "hidden",
+                          cursor: "pointer",
+                          position: "relative",
+                          background: selectedPreviewUrl ? "#FFFFFF" : tile.color,
+                          transform: isHovered
+                            ? `translate3d(${wallDirection === "left" ? -Math.round(hoverLift * 0.25) : Math.round(hoverLift * 0.25)}px, ${-Math.round(hoverLift * 0.8)}px, 0) scale(1.04)`
+                            : "translate3d(0, 0, 0) scale(1)",
+                          transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease",
+                          boxShadow: isHovered
+                            ? "0 18px 28px -8px rgba(79, 70, 229, 0.65), 0 0 0 2px rgba(129, 140, 248, 0.9)"
+                            : "0 6px 12px -4px rgba(0, 0, 0, 0.45)",
+                          border: "1px solid rgba(255, 255, 255, 0.25)",
+                        }}
+                      >
+                        {selectedPreviewUrl ? (
+                          <img
+                            src={selectedPreviewUrl}
+                            alt={selectedNode?.name || `Iso Tile ${idx + 1}`}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                              display: "block",
+                              pointerEvents: "none",
+                            }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              background: `linear-gradient(145deg, ${tile.color} 0%, #0F172A 130%)`,
+                              padding: "8px",
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                              color: "#FFFFFF",
+                            }}
+                          >
+                            <span style={{ fontSize: "15px" }}>{tile.icon}</span>
+                            <div style={{ fontSize: "9px", fontWeight: 700, lineHeight: 1.2 }}>
+                              {tile.title}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Quick Preview Action Bar inside Preview Box */}
           <div
             style={{
@@ -1357,6 +2287,92 @@ export const Presets3DView: React.FC = () => {
               >
                 ↻ Flip Card
               </button>
+            )}
+
+            {presetType === "coverflow" && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCoverflowFocus((prev) => (prev + 4) % 5);
+                  }}
+                  style={{
+                    background: "rgba(15, 23, 42, 0.75)",
+                    color: "#FFFFFF",
+                    border: "1px solid rgba(255, 255, 255, 0.2)",
+                    borderRadius: "4px",
+                    padding: "3px 8px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    backdropFilter: "blur(6px)",
+                  }}
+                >
+                  ← Prev
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCoverflowFocus((prev) => (prev + 1) % 5);
+                  }}
+                  style={{
+                    background: "rgba(15, 23, 42, 0.75)",
+                    color: "#FFFFFF",
+                    border: "1px solid rgba(255, 255, 255, 0.2)",
+                    borderRadius: "4px",
+                    padding: "3px 8px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    backdropFilter: "blur(6px)",
+                  }}
+                >
+                  Next →
+                </button>
+              </>
+            )}
+
+            {presetType === "card-deck" && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerDeckStep("prev");
+                  }}
+                  style={{
+                    background: "rgba(15, 23, 42, 0.75)",
+                    color: "#FFFFFF",
+                    border: "1px solid rgba(255, 255, 255, 0.2)",
+                    borderRadius: "4px",
+                    padding: "3px 8px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    backdropFilter: "blur(6px)",
+                  }}
+                >
+                  ← Prev
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerDeckStep("next");
+                  }}
+                  style={{
+                    background: "rgba(15, 23, 42, 0.75)",
+                    color: "#FFFFFF",
+                    border: "1px solid rgba(255, 255, 255, 0.2)",
+                    borderRadius: "4px",
+                    padding: "3px 8px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    backdropFilter: "blur(6px)",
+                  }}
+                >
+                  Next ↺
+                </button>
+              </>
             )}
           </div>
         </div>
