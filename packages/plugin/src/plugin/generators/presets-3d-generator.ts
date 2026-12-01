@@ -12,6 +12,8 @@ import { loadFont } from "../utils/font-loader";
 
 export interface Preset3DOptions {
   nodeId?: string;
+  backNodeId?: string;
+  backStyle?: "custom" | "clean" | "credit-card";
   tiltDirection?: "left" | "right" | "forward" | "center";
   tiltAngle?: number;
   trigger?: "hover" | "click";
@@ -252,7 +254,7 @@ export async function apply3DHoverTilt(
       hint.x = 24;
       hint.y = 36;
       playground.appendChild(hint);
-    } catch {}
+    } catch { }
 
     const liveInstance = defaultComponent.createInstance();
     liveInstance.name = `${sourceNode.name} (Interactive Instance)`;
@@ -268,7 +270,7 @@ export async function apply3DHoverTilt(
         ...existingFlows.filter((f) => f.nodeId !== playground.id),
         { nodeId: playground.id, name: `3D Tilt — ${sourceNode.name}` },
       ];
-    } catch {}
+    } catch { }
 
     figma.currentPage.selection = [liveInstance];
     figma.viewport.scrollAndZoomIntoView([compSet, playground]);
@@ -308,13 +310,29 @@ export async function apply3DCardFlip(
   try {
     let sourceNode = await resolveTargetNode(options.nodeId);
     if (!sourceNode) {
-      sourceNode = await createFallbackCard("Credit Card", 360, 220);
+      sourceNode = await createFallbackCard("Feature Card", 360, 220);
       details.push("Created sample card on canvas for 3D Flip preset");
     }
 
+    // Resolve optional custom back frame (from explicit backNodeId or 2nd canvas selection)
+    let customBackNode: FrameNode | ComponentNode | null = null;
+    if (options.backNodeId && options.backNodeId !== sourceNode.id) {
+      customBackNode = await resolveTargetNode(options.backNodeId);
+    } else if (!options.backNodeId && figma.currentPage.selection.length >= 2) {
+      const second = figma.currentPage.selection[1];
+      if (second && second.id !== sourceNode.id) {
+        if (second.type === "FRAME" || second.type === "COMPONENT") {
+          customBackNode = second as any;
+        }
+      }
+    }
+
+    const backStyle =
+      options.backStyle || (customBackNode ? "custom" : "clean");
+
     const cardWidth = sourceNode.width;
     const cardHeight = sourceNode.height;
-    const cornerRadius = (sourceNode as any).cornerRadius || 16;
+    const cornerRadius = typeof (sourceNode as any).cornerRadius === "number" ? (sourceNode as any).cornerRadius : 16;
     const trigger = options.trigger ?? "click";
     const duration = options.duration ?? 0.45;
     const halfDuration = Math.max(0.12, duration * 0.5);
@@ -428,7 +446,18 @@ export async function apply3DCardFlip(
     backComponent.fills = [];
     backComponent.clipsContent = false;
 
-    const backSurfaceV3 = await buildCardBackFace(cardWidth, cardHeight, cornerRadius);
+    let backSurfaceV3: FrameNode;
+    if (backStyle === "custom" && customBackNode) {
+      backSurfaceV3 = buildCustomBackSurface(customBackNode, cardWidth, cardHeight, cornerRadius);
+      details.push(`Used "${customBackNode.name}" as custom Back face`);
+    } else if (backStyle === "credit-card") {
+      backSurfaceV3 = await buildCardBackFace(cardWidth, cardHeight, cornerRadius);
+      details.push("Generated Credit Card (Stripe & CVV) back face");
+    } else {
+      backSurfaceV3 = await buildCleanBackFace(cardWidth, cardHeight, cornerRadius, sourceNode);
+      details.push("Generated clean editable Back face matching card style");
+    }
+
     backSurfaceV3.name = "Card Surface";
     backSurfaceV3.x = pad;
     backSurfaceV3.y = pad;
@@ -455,13 +484,14 @@ export async function apply3DCardFlip(
     edgeToFrontComponent.fills = [];
     edgeToFrontComponent.clipsContent = false;
 
-    const edgeSurfaceV4 = await buildCardBackFace(edgeWidth, edgeHeight, 2);
+    const edgeSurfaceV4 = figma.createFrame();
     edgeSurfaceV4.name = "Card Surface";
     edgeSurfaceV4.resize(edgeWidth, edgeHeight);
     edgeSurfaceV4.x = cx - edgeWidth / 2;
     edgeSurfaceV4.y = cy - edgeHeight / 2;
     edgeSurfaceV4.cornerRadius = 2;
     edgeSurfaceV4.clipsContent = true;
+    cloneVisuals(backSurfaceV3, edgeSurfaceV4);
     edgeSurfaceV4.appendChild(createEdgeSpine(edgeHeight));
     edgeSurfaceV4.effects = [
       {
@@ -477,7 +507,11 @@ export async function apply3DCardFlip(
     edgeToFrontComponent.appendChild(edgeSurfaceV4);
 
     // Position variants side-by-side
-    const parent = sourceNode.parent || figma.currentPage;
+    const rawParent = sourceNode.parent;
+    const parent: BaseNode & ChildrenMixin =
+      rawParent && (rawParent.type === "PAGE" || rawParent.type === "SECTION" || rawParent.type === "FRAME")
+        ? (rawParent as any)
+        : figma.currentPage;
     const spacing = 40;
     frontComponent.x = sourceNode.x + cardWidth + 80;
     frontComponent.y = sourceNode.y;
@@ -638,7 +672,7 @@ export async function apply3DCardFlip(
       hint.x = 24;
       hint.y = 36;
       playground.appendChild(hint);
-    } catch {}
+    } catch { }
 
     const liveInstance = frontComponent.createInstance();
     liveInstance.name = `${sourceNode.name} (Interactive Flip)`;
@@ -654,7 +688,7 @@ export async function apply3DCardFlip(
         ...existingFlows.filter((f) => f.nodeId !== playground.id),
         { nodeId: playground.id, name: `3D Flip — ${sourceNode.name}` },
       ];
-    } catch {}
+    } catch { }
 
     figma.currentPage.selection = [liveInstance];
     figma.viewport.scrollAndZoomIntoView([compSet, playground]);
@@ -903,7 +937,7 @@ export async function apply3DCylindricalCarousel(
       hint.x = 28;
       hint.y = 40;
       playground.appendChild(hint);
-    } catch {}
+    } catch { }
 
     const liveInstance = variants[0].createInstance();
     liveInstance.name = "3D Carousel (Auto-Rotating Instance)";
@@ -919,7 +953,7 @@ export async function apply3DCylindricalCarousel(
         ...existingFlows.filter((f) => f.nodeId !== playground.id),
         { nodeId: playground.id, name: "3D Carousel — Auto-Rotate" },
       ];
-    } catch {}
+    } catch { }
 
     figma.currentPage.selection = [liveInstance];
     figma.viewport.scrollAndZoomIntoView([compSet, playground]);
@@ -1110,6 +1144,141 @@ function createSpecularSheen(
   return sheen;
 }
 
+function buildCustomBackSurface(
+  backSource: FrameNode | ComponentNode,
+  cardWidth: number,
+  cardHeight: number,
+  cornerRadius: number
+): FrameNode {
+  const container = figma.createFrame();
+  container.name = "Card Surface";
+  container.resize(cardWidth, cardHeight);
+  container.cornerRadius =
+    typeof (backSource as any).cornerRadius === "number"
+      ? (backSource as any).cornerRadius
+      : cornerRadius;
+  container.clipsContent = true;
+
+  if (backSource.fills && Array.isArray(backSource.fills)) {
+    container.fills = JSON.parse(JSON.stringify(backSource.fills));
+  } else {
+    container.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.1, b: 0.16 } }];
+  }
+
+  const clone = (backSource as any).clone() as SceneNode;
+  if (
+    "rescale" in clone &&
+    (Math.abs(clone.width - cardWidth) > 2 || Math.abs(clone.height - cardHeight) > 2)
+  ) {
+    const scale = Math.max(cardWidth / (clone.width || 1), cardHeight / (clone.height || 1));
+    (clone as any).rescale(scale);
+  }
+  clone.x = Math.round((cardWidth - clone.width) / 2);
+  clone.y = Math.round((cardHeight - clone.height) / 2);
+  container.appendChild(clone);
+  return container;
+}
+
+async function buildCleanBackFace(
+  cardWidth: number,
+  cardHeight: number,
+  cornerRadius: number,
+  frontSource: FrameNode | ComponentNode
+): Promise<FrameNode> {
+  const backFrame = figma.createFrame();
+  backFrame.name = "Clean Back Face";
+  backFrame.resize(cardWidth, cardHeight);
+  backFrame.cornerRadius = cornerRadius;
+  backFrame.clipsContent = true;
+
+  // Match subtle card styling or clean dark slate fallback
+  let isLightBg = false;
+  if (frontSource.fills && Array.isArray(frontSource.fills) && frontSource.fills.length > 0) {
+    const firstFill = frontSource.fills[0] as any;
+    if (firstFill?.type === "SOLID" && firstFill.color) {
+      const lum = 0.299 * firstFill.color.r + 0.587 * firstFill.color.g + 0.114 * firstFill.color.b;
+      isLightBg = lum > 0.55;
+      backFrame.fills = JSON.parse(JSON.stringify(frontSource.fills));
+    }
+  }
+
+  if (!backFrame.fills || (Array.isArray(backFrame.fills) && backFrame.fills.length === 0)) {
+    backFrame.fills = [
+      {
+        type: "GRADIENT_LINEAR",
+        gradientTransform: [
+          [1, 0.35, 0],
+          [-0.35, 1, 0],
+        ],
+        gradientStops: [
+          { position: 0, color: { r: 0.11, g: 0.13, b: 0.2, a: 1 } },
+          { position: 1, color: { r: 0.05, g: 0.06, b: 0.1, a: 1 } },
+        ],
+      },
+    ];
+  }
+
+  if (frontSource.strokes && Array.isArray(frontSource.strokes)) {
+    backFrame.strokes = JSON.parse(JSON.stringify(frontSource.strokes));
+    if ("strokeWeight" in frontSource) {
+      backFrame.strokeWeight = (frontSource as any).strokeWeight;
+    }
+  } else {
+    backFrame.strokes = [{ type: "SOLID", color: { r: 0.4, g: 0.45, b: 0.6 }, opacity: 0.25 }];
+    backFrame.strokeWeight = 1;
+  }
+
+  const padX = Math.max(16, Math.round(cardWidth * 0.08));
+  const padY = Math.max(16, Math.round(cardHeight * 0.1));
+  const titleColor = isLightBg ? { r: 0.08, g: 0.11, b: 0.18 } : { r: 1, g: 1, b: 1 };
+  const subColor = isLightBg ? { r: 0.35, g: 0.42, b: 0.52 } : { r: 0.65, g: 0.72, b: 0.84 };
+
+  try {
+    const fontRegular = await loadFont("Inter", "Regular");
+    const fontBold = await loadFont("Inter", "Bold");
+
+    const badge = figma.createFrame();
+    badge.name = "Back Badge";
+    badge.resize(76, 22);
+    badge.cornerRadius = 11;
+    badge.x = padX;
+    badge.y = padY;
+    badge.fills = [{ type: "SOLID", color: { r: 0.39, g: 0.4, b: 0.95 }, opacity: 0.18 }];
+
+    const badgeLabel = figma.createText();
+    badgeLabel.fontName = fontBold;
+    badgeLabel.characters = "BACK";
+    badgeLabel.fontSize = 9;
+    badgeLabel.fills = [{ type: "SOLID", color: { r: 0.51, g: 0.55, b: 0.97 } }];
+    badgeLabel.x = 22;
+    badgeLabel.y = 5;
+    badge.appendChild(badgeLabel);
+    backFrame.appendChild(badge);
+
+    const heading = figma.createText();
+    heading.fontName = fontBold;
+    heading.characters = `${frontSource.name} — Details`;
+    heading.fontSize = Math.min(20, Math.max(13, Math.round(cardWidth * 0.055)));
+    heading.fills = [{ type: "SOLID", color: titleColor }];
+    heading.x = padX;
+    heading.y = padY + 34;
+    heading.resize(Math.max(80, cardWidth - padX * 2), heading.height);
+    backFrame.appendChild(heading);
+
+    const body = figma.createText();
+    body.fontName = fontRegular;
+    body.characters = "Customize this back face directly on your Figma canvas or select two frames to use your own design.";
+    body.fontSize = Math.min(13, Math.max(10, Math.round(cardWidth * 0.036)));
+    body.fills = [{ type: "SOLID", color: subColor }];
+    body.x = padX;
+    body.y = heading.y + heading.height + 10;
+    body.resize(Math.max(80, cardWidth - padX * 2), Math.max(40, cardHeight - body.y - padY - 30));
+    backFrame.appendChild(body);
+  } catch { }
+
+  return backFrame;
+}
+
 async function buildCardBackFace(
   cardWidth: number,
   cardHeight: number,
@@ -1206,7 +1375,7 @@ async function buildCardBackFace(
     brandText.x = cardWidth * 0.08;
     brandText.y = cardHeight - 24;
     backComponent.appendChild(brandText);
-  } catch {}
+  } catch { }
 
   // Hologram Chip
   const holo = figma.createRectangle();
@@ -1237,20 +1406,20 @@ async function buildCardBackFace(
 async function resolveTargetNode(nodeId?: string): Promise<FrameNode | ComponentNode | null> {
   if (nodeId) {
     const node = await figma.getNodeByIdAsync(nodeId);
-    if (node && (node.type === "FRAME" || node.type === "COMPONENT")) {
+    if (node && (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE")) {
       return node as any;
     }
   }
 
   const selection = figma.currentPage.selection;
-  if (selection.length > 0) {
-    const first = selection[0];
-    if (first.type === "FRAME" || first.type === "COMPONENT") {
+  const first = selection[0];
+  if (first) {
+    if (first.type === "FRAME" || first.type === "COMPONENT" || first.type === "INSTANCE") {
       return first as any;
     }
     let curr: any = first.parent;
     while (curr && curr.type !== "PAGE") {
-      if (curr.type === "FRAME" || curr.type === "COMPONENT") {
+      if (curr.type === "FRAME" || curr.type === "COMPONENT" || curr.type === "INSTANCE") {
         return curr;
       }
       curr = curr.parent;
@@ -1368,7 +1537,7 @@ async function createFallbackCard(
     subText.x = 24;
     subText.y = height - 42;
     frame.appendChild(subText);
-  } catch {}
+  } catch { }
 
   figma.currentPage.appendChild(frame);
   return frame;
@@ -1426,7 +1595,7 @@ async function createPolaroidCards(count: number): Promise<FrameNode[]> {
       icon.x = 54;
       icon.y = 56;
       photo.appendChild(icon);
-    } catch {}
+    } catch { }
 
     card.appendChild(photo);
 
@@ -1441,7 +1610,7 @@ async function createPolaroidCards(count: number): Promise<FrameNode[]> {
       caption.x = 12;
       caption.y = 168;
       card.appendChild(caption);
-    } catch {}
+    } catch { }
 
     cards.push(card);
   }

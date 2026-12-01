@@ -189,12 +189,21 @@ export type UIToPluginMessage =
       };
     }
   | {
+      type: "EXPORT_NODE_PREVIEW";
+      payload: {
+        requestId?: string;
+        nodeId: string;
+      };
+    }
+  | {
       type: "EXECUTE_APPLY_3D_PRESET";
       payload: {
         requestId?: string;
         presetType: "hover-tilt" | "card-flip" | "cylindrical-carousel";
         nodeId?: string;
         options?: {
+          backNodeId?: string;
+          backStyle?: "custom" | "clean" | "credit-card";
           tiltDirection?: "left" | "right" | "forward" | "center";
           tiltAngle?: number;
           trigger?: "hover" | "click";

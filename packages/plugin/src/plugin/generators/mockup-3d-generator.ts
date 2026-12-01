@@ -10,6 +10,8 @@
  */
 
 import { loadFont } from "../utils/font-loader";
+import { calculateMockupTransform } from "../../shared/mockup-transform";
+export { calculateMockupTransform };
 
 export interface MockupBackgroundConfig {
   mode: "transparent" | "solid" | "gradient" | "scene" | "image";
@@ -55,29 +57,7 @@ export interface Mockup3DResult {
   error?: string;
 }
 
-/**
- * Calculates a valid, non-singular 2D affine transformation matrix
- * that projects a 3D rotated planar frame (pitch on X, yaw on Y).
- */
-export function calculateMockupTransform(
-  pitchDeg: number,
-  yawDeg: number
-): { a: number; b: number; c: number; d: number } {
-  const pitchRad = (pitchDeg * Math.PI) / 180;
-  const yawRad = (yawDeg * Math.PI) / 180;
-
-  // Axonometric weak-perspective affine projection:
-  // a = cos(yaw)
-  // b = sin(yaw) * sin(pitch)
-  // c = -sin(yaw) * 0.10 (perspective isometric compensation)
-  // d = cos(pitch)
-  const a = Math.cos(yawRad);
-  const b = Math.sin(yawRad) * Math.sin(pitchRad);
-  const c = -Math.sin(yawRad) * 0.1;
-  const d = Math.cos(pitchRad);
-
-  return { a, b, c, d };
-}
+// Shared transform is re-exported from @shared/mockup-transform above.
 
 export async function generateDeviceMockup(
   options: Mockup3DOptions
@@ -222,31 +202,33 @@ export async function generateDeviceMockup(
 
     // Position shadows at base
     shadowGroup.x = margin;
-    shadowGroup.y = margin + mockupGroup.height - Math.round(40 * hwScale) + elevation;
+    shadowGroup.y = margin + mockupGroup.height - Math.round(24 * hwScale) + Math.round(elevation * 0.25);
     masterFrame.appendChild(shadowGroup);
 
-    // Position device with elevation offset
-    mockupGroup.x = margin;
-    mockupGroup.y = margin - elevation;
-
-    // 6. Apply Affine 3D Matrix Projection to Device
+    // 6. Apply Center-Pivoted Affine 3D Matrix Projection to Device
     const matrix = calculateMockupTransform(pitch, yaw);
-    const origX = mockupGroup.x;
-    const origY = mockupGroup.y;
+    const devW = mockupGroup.width;
+    const devH = mockupGroup.height;
+    const cx = masterFrame.width / 2;
+    const cy = masterFrame.height / 2 - elevation;
+    const tx = cx - (matrix.a * (devW / 2) + matrix.b * (devH / 2));
+    const ty = cy - (matrix.c * (devW / 2) + matrix.d * (devH / 2));
 
-    // Apply relativeTransform: [[a, b, tx], [c, d, ty]]
+    // Apply relativeTransform: [[a, b, tx], [c, d, ty]] centered identically to UI preview
     try {
       mockupGroup.relativeTransform = [
-        [matrix.a, matrix.b, origX],
-        [matrix.c, matrix.d, origY],
+        [matrix.a, matrix.b, tx],
+        [matrix.c, matrix.d, ty],
       ];
       details.push(
-        `Applied 3D affine projection matrix (Pitch: ${pitch}°, Yaw: ${yaw}°, det: ${(
+        `Applied center-pivoted 3D affine matrix (Pitch: ${pitch}°, Yaw: ${yaw}°, det: ${(
           matrix.a * matrix.d - matrix.b * matrix.c
         ).toFixed(3)})`
       );
     } catch (err: any) {
       console.warn("[3D Mockup] relativeTransform note:", err);
+      mockupGroup.x = margin;
+      mockupGroup.y = margin - elevation;
       mockupGroup.rotation = -yaw * 0.4;
     }
 

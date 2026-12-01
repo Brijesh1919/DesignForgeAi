@@ -169,6 +169,10 @@ figma.ui.onmessage = async (msg: UIToPluginMessage) => {
       await handleCreateStudio3DMockup(msg.payload);
       break;
 
+    case "EXPORT_NODE_PREVIEW":
+      await handleExportNodePreview(msg.payload);
+      break;
+
     case "EXECUTE_EVAL_SCRIPT":
       await handleEvalScript(msg.payload);
       break;
@@ -341,53 +345,47 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
     const nodes = selection.map((node) => inspectNodeSummary(node, 0));
 
     let previewDataUrl: string | undefined = undefined;
+    let secondaryPreviewUrl: string | undefined = undefined;
     let studioMeta: any = undefined;
     if (selection.length > 0) {
       try {
         const targetNode = selection[0];
-        let exportNode: SceneNode = targetNode;
+        if (targetNode) {
+          let exportNode: SceneNode = targetNode;
 
-        // If user selected a 3D Studio Mockup, read saved pluginData & export its live linked source frame
-        if (targetNode && typeof (targetNode as any).getPluginData === "function") {
-          const rawMeta = (targetNode as any).getPluginData("designforge_3d_studio");
-          if (rawMeta) {
-            try {
-              const parsed = JSON.parse(rawMeta);
-              studioMeta = { ...parsed, existingMockupId: targetNode.id };
-              if (parsed.sourceNodeId) {
-                const linkedSource = (await figma.getNodeByIdAsync(parsed.sourceNodeId)) as SceneNode | null;
-                if (linkedSource) {
-                  exportNode = linkedSource;
-                  studioMeta.sourceNodeWidth = (linkedSource as any).width;
-                  studioMeta.sourceNodeHeight = (linkedSource as any).height;
-                  studioMeta.sourceNodeName = linkedSource.name;
+          // If user selected a 3D Studio Mockup, read saved pluginData & export its live linked source frame
+          if (typeof (targetNode as any).getPluginData === "function") {
+            const rawMeta = (targetNode as any).getPluginData("designforge_3d_studio");
+            if (rawMeta) {
+              try {
+                const parsed = JSON.parse(rawMeta);
+                studioMeta = { ...parsed, existingMockupId: targetNode.id };
+                if (parsed.sourceNodeId) {
+                  const linkedSource = (await figma.getNodeByIdAsync(parsed.sourceNodeId)) as SceneNode | null;
+                  if (linkedSource) {
+                    exportNode = linkedSource;
+                    studioMeta.sourceNodeWidth = (linkedSource as any).width;
+                    studioMeta.sourceNodeHeight = (linkedSource as any).height;
+                    studioMeta.sourceNodeName = linkedSource.name;
+                  }
                 }
-              }
-            } catch {}
+              } catch {}
+            }
+          }
+
+          previewDataUrl = await exportNodeToPngDataUrl(exportNode, 2048);
+          if (nodes[0] && previewDataUrl) {
+            nodes[0].previewDataUrl = previewDataUrl;
           }
         }
 
-        const maxDim = Math.max(exportNode.width || 1, exportNode.height || 1);
-        const scale = Math.min(2.0, Math.max(0.4, 1024 / maxDim));
-        const bytes = await exportNode.exportAsync({
-          format: "PNG",
-          constraint: { type: "SCALE", value: scale },
-        });
-
-        let imageBase64 = "";
-        if (typeof (figma as any).base64Encode === "function") {
-          imageBase64 = (figma as any).base64Encode(bytes);
-        } else {
-          let binary = "";
-          const len = bytes.byteLength;
-          for (let i = 0; i < len; i++) {
-            binary += String.fromCharCode(bytes[i]);
+        // Export second selected node preview (e.g., for 2-frame 3D Card Flip back face)
+        const secondNode = selection[1];
+        if (secondNode) {
+          secondaryPreviewUrl = await exportNodeToPngDataUrl(secondNode, 1024);
+          if (nodes[1] && secondaryPreviewUrl) {
+            nodes[1].previewDataUrl = secondaryPreviewUrl;
           }
-          imageBase64 = btoa(binary);
-        }
-        previewDataUrl = "data:image/png;base64," + imageBase64;
-        if (nodes.length > 0) {
-          nodes[0].previewDataUrl = previewDataUrl;
         }
       } catch (exportErr) {
         console.warn("[Controller] Failed to export preview thumbnail:", exportErr);
@@ -400,6 +398,7 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
         requestId,
         selection: nodes,
         previewDataUrl,
+        secondaryPreviewUrl,
         studioMeta,
         availableFrames: allFrames.map((f) => ({
           id: f.id,
@@ -426,6 +425,47 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
         error: String(err?.message || err),
       },
     });
+  }
+}
+
+async function exportNodeToPngDataUrl(node: SceneNode, targetMaxDim = 1024): Promise<string | undefined> {
+  const maxDim = Math.max(node.width || 1, node.height || 1);
+  const scale = Math.min(2.5, Math.max(0.4, targetMaxDim / maxDim));
+  const bytes = await node.exportAsync({
+    format: "PNG",
+    constraint: { type: "SCALE", value: scale },
+  });
+
+  let imageBase64 = "";
+  if (typeof (figma as any).base64Encode === "function") {
+    imageBase64 = (figma as any).base64Encode(bytes);
+  } else {
+    let binary = "";
+    const len = bytes.byteLength;
+    for (let i = 0; i < len; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    imageBase64 = btoa(binary);
+  }
+  return "data:image/png;base64," + imageBase64;
+}
+
+async function handleExportNodePreview(payload: { requestId?: string; nodeId?: string } = {}): Promise<void> {
+  try {
+    if (!payload.nodeId) return;
+    const node = (await figma.getNodeByIdAsync(payload.nodeId)) as SceneNode | null;
+    if (!node) return;
+    const previewDataUrl = await exportNodeToPngDataUrl(node, 1024);
+    figma.ui.postMessage({
+      type: "NODE_PREVIEW_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        nodeId: payload.nodeId,
+        previewDataUrl,
+      },
+    });
+  } catch (err) {
+    console.warn("[Controller] handleExportNodePreview warning:", err);
   }
 }
 

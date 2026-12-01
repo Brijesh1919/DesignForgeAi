@@ -25,12 +25,20 @@ interface SelectedNodeInfo {
   previewDataUrl?: string;
 }
 
+interface AvailableFrameInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
 export const Presets3DView: React.FC = () => {
   const { sendMessage } = useFigmaMessages();
 
-  // Selection
+  // Selection (Front & optional 2nd Back selection)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null);
   const [selectedPreviewUrl, setSelectedPreviewUrl] = useState<string | null>(null);
+  const [availableFrames, setAvailableFrames] = useState<AvailableFrameInfo[]>([]);
 
   // Active preset
   const [presetType, setPresetType] = useState<"hover-tilt" | "card-flip" | "cylindrical-carousel">("hover-tilt");
@@ -43,6 +51,10 @@ export const Presets3DView: React.FC = () => {
   // Options: Flip
   const [flipTrigger, setFlipTrigger] = useState<"click" | "hover">("click");
   const [flipDuration, setFlipDuration] = useState<number>(0.45);
+  const [backStyle, setBackStyle] = useState<"custom" | "clean" | "credit-card">("clean");
+  const [backNodeId, setBackNodeId] = useState<string | null>(null);
+  const [backNodeName, setBackNodeName] = useState<string | null>(null);
+  const [backPreviewUrl, setBackPreviewUrl] = useState<string | null>(null);
 
   // Options: Carousel
   const [carouselRadiusX, setCarouselRadiusX] = useState<number>(360);
@@ -81,12 +93,26 @@ export const Presets3DView: React.FC = () => {
       if (msg.type === "CANVAS_SELECTION_RESULT") {
         const selection = msg.payload?.selection || [];
         const previewUrl = msg.payload?.previewDataUrl || selection[0]?.previewDataUrl || null;
+        const secondPreview = msg.payload?.secondaryPreviewUrl || selection[1]?.previewDataUrl || null;
+        const frames: AvailableFrameInfo[] = msg.payload?.availableFrames || [];
+
+        setAvailableFrames(frames);
         setSelectedPreviewUrl(previewUrl);
 
         if (selection.length > 0) {
           setSelectedNode(selection[0]);
+          if (selection.length >= 2 && selection[1]) {
+            setBackNodeId(selection[1].id);
+            setBackNodeName(selection[1].name);
+            setBackPreviewUrl(secondPreview);
+            setBackStyle("custom");
+          }
         } else {
           setSelectedNode(null);
+        }
+      } else if (msg.type === "NODE_PREVIEW_RESULT") {
+        if (msg.payload?.previewDataUrl) {
+          setBackPreviewUrl(msg.payload.previewDataUrl);
         }
       } else if (msg.type === "APPLY_3D_PRESET_RESULT") {
         setIsApplying(false);
@@ -136,6 +162,8 @@ export const Presets3DView: React.FC = () => {
         presetType,
         nodeId: selectedNode?.id,
         options: {
+          backNodeId: backStyle === "custom" ? backNodeId || undefined : undefined,
+          backStyle,
           tiltDirection,
           tiltAngle,
           trigger: flipTrigger,
@@ -152,6 +180,41 @@ export const Presets3DView: React.FC = () => {
     });
   };
   const handleApply = handleApplyPreset;
+
+  const handleSelectBackFrame = (id: string) => {
+    if (!id) {
+      setBackNodeId(null);
+      setBackNodeName(null);
+      setBackPreviewUrl(null);
+      return;
+    }
+    const found = availableFrames.find((f) => f.id === id);
+    setBackNodeId(id);
+    setBackNodeName(found?.name || "Custom Frame");
+    setBackStyle("custom");
+    sendMessage({ type: "EXPORT_NODE_PREVIEW", payload: { nodeId: id } });
+  };
+
+  const handleSwapFrontBack = () => {
+    if (!selectedNode || !backNodeId) return;
+    const prevFrontNode = selectedNode;
+    const prevFrontPreview = selectedPreviewUrl;
+    const foundBack = availableFrames.find((f) => f.id === backNodeId);
+
+    setSelectedNode({
+      id: backNodeId,
+      name: backNodeName || foundBack?.name || "Front Card",
+      type: "FRAME",
+      width: foundBack?.width || prevFrontNode.width,
+      height: foundBack?.height || prevFrontNode.height,
+      childrenCount: 0,
+    });
+    setSelectedPreviewUrl(backPreviewUrl);
+
+    setBackNodeId(prevFrontNode.id);
+    setBackNodeName(prevFrontNode.name);
+    setBackPreviewUrl(prevFrontPreview);
+  };
 
   const handleZoom = (nodeId?: string) => {
     if (!nodeId) return;
@@ -477,6 +540,93 @@ export const Presets3DView: React.FC = () => {
 
           {presetType === "card-flip" && (
             <>
+              <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Back Face Design</span>
+                  {selectedNode && backNodeId && backStyle === "custom" && (
+                    <button
+                      onClick={handleSwapFrontBack}
+                      style={{
+                        background: "rgba(99, 102, 241, 0.15)",
+                        border: "1px solid rgba(99, 102, 241, 0.35)",
+                        color: "#A5B4FC",
+                        borderRadius: "4px",
+                        padding: "2px 6px",
+                        fontSize: "9.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                      title="Swap Front & Back frames"
+                    >
+                      ⇄ Swap F/B
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "4px" }}>
+                  {(
+                    [
+                      { id: "custom", label: "🎨 Custom" },
+                      { id: "clean", label: "📄 Clean" },
+                      { id: "credit-card", label: "💳 CVV Card" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        setBackStyle(opt.id);
+                        setIsCardFlipped(true);
+                      }}
+                      style={{
+                        padding: "4px 4px",
+                        borderRadius: "4px",
+                        fontSize: "10px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        background: backStyle === opt.id ? "#6366F1" : "var(--bg-tertiary)",
+                        color: backStyle === opt.id ? "#FFFFFF" : "var(--text-secondary)",
+                        border: "1px solid var(--border-default)",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {backStyle === "custom" && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px" }}>
+                    <select
+                      value={backNodeId || ""}
+                      onChange={(e) => handleSelectBackFrame(e.target.value)}
+                      style={{
+                        width: "100%",
+                        padding: "5px 8px",
+                        borderRadius: "4px",
+                        fontSize: "10.5px",
+                        background: "var(--bg-tertiary)",
+                        color: "var(--text-primary)",
+                        border: "1px solid var(--border-default)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <option value="">-- Pick Back Frame (or Shift-select 2) --</option>
+                      {availableFrames
+                        .filter((f) => f.id !== selectedNode?.id)
+                        .map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name} ({f.width}×{f.height})
+                          </option>
+                        ))}
+                    </select>
+                    <span style={{ fontSize: "9.5px", color: backNodeId ? "#34D399" : "var(--text-secondary)" }}>
+                      {backNodeId
+                        ? `✓ Back: "${backNodeName || "Selected Frame"}"`
+                        : "Tip: Shift+Click 2 frames on canvas or pick above"}
+                    </span>
+                  </div>
+                )}
+              </div>
+
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" }}>Flip Trigger</span>
                 <div style={{ display: "flex", gap: "4px" }}>
@@ -976,29 +1126,81 @@ export const Presets3DView: React.FC = () => {
                     position: "absolute",
                     inset: 0,
                     borderRadius: "14px",
-                    background: "linear-gradient(135deg, #0A0A10 0%, #151520 100%)",
+                    background: "linear-gradient(135deg, #0F172A 0%, #1E1B4B 100%)",
                     border: "1px solid rgba(255, 255, 255, 0.15)",
                     transform: "rotateY(180deg)",
                     backfaceVisibility: "hidden",
                     WebkitBackfaceVisibility: "hidden",
                     display: "flex",
                     flexDirection: "column",
+                    justifyContent: "space-between",
                     overflow: "hidden",
                   }}
                 >
-                  {/* Magnetic Stripe */}
-                  <div style={{ width: "100%", height: "26px", background: "#050508", marginTop: "14px" }} />
-                  {/* Signature + CVV */}
-                  <div style={{ display: "flex", alignItems: "center", padding: "10px 14px 0", gap: "8px" }}>
-                    <div style={{ flex: 1, height: "18px", background: "#F1F5F9", borderRadius: "3px" }} />
-                    <div style={{ width: "36px", height: "18px", background: "#E2E8F0", borderRadius: "3px", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: 800, color: "#0F172A" }}>
-                      892
+                  {backStyle === "custom" && backPreviewUrl ? (
+                    <div style={{ width: "100%", height: "100%", position: "relative" }}>
+                      <img
+                        src={backPreviewUrl}
+                        alt={backNodeName || "Back Face"}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          objectPosition: "center",
+                          display: "block",
+                        }}
+                      />
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "8px",
+                          left: "8px",
+                          fontSize: "9px",
+                          fontWeight: 700,
+                          padding: "2px 6px",
+                          borderRadius: "6px",
+                          background: "rgba(15, 23, 42, 0.8)",
+                          color: "#A5B4FC",
+                          backdropFilter: "blur(4px)",
+                        }}
+                      >
+                        BACK
+                      </div>
                     </div>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 14px 0", fontSize: "7px", color: "#64748B" }}>
-                    <span>AUTHORIZED SIGNATURE</span>
-                    <span style={{ color: "#38BDF8", fontWeight: 700 }}>BACK FACE</span>
-                  </div>
+                  ) : backStyle === "credit-card" ? (
+                    <>
+                      {/* Magnetic Stripe */}
+                      <div style={{ width: "100%", height: "26px", background: "#050508", marginTop: "14px" }} />
+                      {/* Signature + CVV */}
+                      <div style={{ display: "flex", alignItems: "center", padding: "10px 14px 0", gap: "8px" }}>
+                        <div style={{ flex: 1, height: "18px", background: "#F1F5F9", borderRadius: "3px" }} />
+                        <div style={{ width: "36px", height: "18px", background: "#E2E8F0", borderRadius: "3px", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "10px", fontWeight: 800, color: "#0F172A" }}>
+                          892
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 14px 12px", fontSize: "7px", color: "#64748B" }}>
+                        <span>AUTHORIZED SIGNATURE</span>
+                        <span style={{ color: "#38BDF8", fontWeight: 700 }}>BACK FACE</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: "9px", fontWeight: 700, padding: "2px 7px", borderRadius: "8px", background: "rgba(99, 102, 241, 0.25)", color: "#A5B4FC" }}>
+                          BACK
+                        </span>
+                        <span style={{ fontSize: "9px", color: "rgba(255,255,255,0.45)" }}>Editable</span>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: "12px", fontWeight: 700, color: "#FFFFFF" }}>
+                          {selectedNode ? `${selectedNode.name} — Details` : "Clean Back Face"}
+                        </div>
+                        <div style={{ fontSize: "8.5px", color: "rgba(255,255,255,0.55)", marginTop: "4px", lineHeight: 1.3 }}>
+                          Clean themed back face ready to customize on canvas — or pick a 2nd frame in settings.
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

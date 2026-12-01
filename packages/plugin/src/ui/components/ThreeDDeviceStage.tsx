@@ -270,6 +270,24 @@ function createSoftShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Crisp diagonal glass sheen gradient that keeps the UI below 100% sharp and readable */
+function createGlareSheenTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+  const grad = ctx.createLinearGradient(0, 0, 360, 360);
+  grad.addColorStop(0, "rgba(255, 255, 255, 0.18)");
+  grad.addColorStop(0.28, "rgba(255, 255, 255, 0.06)");
+  grad.addColorStop(0.55, "rgba(255, 255, 255, 0)");
+  grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Applies cover-fit top-center UV crop so screen texture fills screen geometry cleanly */
 function fitTextureToScreenAspect(tex: THREE.Texture, imgW: number, imgH: number, screenW: number, screenH: number) {
   const screenAspect = screenW / screenH;
@@ -297,7 +315,7 @@ function fitTextureToScreenAspect(tex: THREE.Texture, imgW: number, imgH: number
 function build3DIPhone(
   finish: DeviceFinish,
   screenMat: THREE.Material,
-  glareMat: THREE.MeshPhysicalMaterial | null,
+  glareMat: THREE.Material | null,
   screenAspect: number
 ): { group: THREE.Group; screenW: number; screenH: number; bottomY: number } {
   const group = new THREE.Group();
@@ -468,7 +486,7 @@ function build3DIPhone(
 function build3DMacBook(
   finish: DeviceFinish,
   screenMat: THREE.Material,
-  glareMat: THREE.MeshPhysicalMaterial | null,
+  glareMat: THREE.Material | null,
   screenAspect: number,
   lidOpenDeg: number
 ): { group: THREE.Group; screenW: number; screenH: number; bottomY: number } {
@@ -681,7 +699,7 @@ function build3DMacBook(
 function build3DIPad(
   finish: DeviceFinish,
   screenMat: THREE.Material,
-  glareMat: THREE.MeshPhysicalMaterial | null,
+  glareMat: THREE.Material | null,
   screenAspect: number
 ): { group: THREE.Group; screenW: number; screenH: number; bottomY: number } {
   const group = new THREE.Group();
@@ -820,9 +838,11 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
   const shadowPlaneRef = useRef<THREE.Mesh | null>(null);
   const deskGroupRef = useRef<THREE.Group | null>(null);
   const screenTexRef = useRef<THREE.Texture | null>(null);
+  const screenMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+  const glareTexRef = useRef<THREE.Texture | null>(null);
   const screenSizeRef = useRef<{ w: number; h: number }>({ w: 1.48, h: 3.2 });
   const imgDimsRef = useRef<{ w: number; h: number } | null>(null);
-  const renderOnceRef = useRef<() => void>(() => {});
+  const renderOnceRef = useRef<() => void>(() => { });
 
   // Drag orbit state
   const isDraggingRef = useRef(false);
@@ -938,11 +958,25 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       if (screenTexRef.current && screenTexRef.current !== tex) {
         screenTexRef.current.dispose();
       }
+      const maxAniso = rendererRef.current
+        ? Math.min(16, rendererRef.current.capabilities.getMaxAnisotropy() || 8)
+        : 8;
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
+      tex.anisotropy = maxAniso;
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.needsUpdate = true;
+
       screenTexRef.current = tex;
       imgDimsRef.current = { w: imgW, h: imgH };
       fitTextureToScreenAspect(tex, imgW, imgH, screenSizeRef.current.w, screenSizeRef.current.h);
+
+      if (screenMatRef.current) {
+        screenMatRef.current.map = tex;
+        screenMatRef.current.needsUpdate = true;
+      }
+
       renderOnceRef.current();
     };
 
@@ -979,27 +1013,26 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       if (child) pivot.remove(child);
     }
 
-    const screenMat = new THREE.MeshStandardMaterial({
+    // Pixel-exact, unwashed sRGB UI rendering (toneMapped: false preserves exact Figma colors & text contrast)
+    const screenMat = new THREE.MeshBasicMaterial({
       map: screenTexRef.current,
-      emissiveMap: screenTexRef.current,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.94,
-      roughness: 0.16,
-      metalness: 0.0,
+      color: 0xffffff,
+      toneMapped: false,
     });
+    screenMatRef.current = screenMat;
+
+    if (showGlare && !glareTexRef.current) {
+      glareTexRef.current = createGlareSheenTexture();
+    }
 
     const glareMat = showGlare
-      ? new THREE.MeshPhysicalMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.1,
-          roughness: 0.05,
-          metalness: 0.1,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.05,
-          envMapIntensity: 1.8,
-          depthWrite: false,
-        })
+      ? new THREE.MeshBasicMaterial({
+        map: glareTexRef.current,
+        transparent: true,
+        opacity: 1.0,
+        depthWrite: false,
+        toneMapped: false,
+      })
       : null;
 
     const srcAspect =
@@ -1052,7 +1085,7 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     const rollRad = (roll * Math.PI) / 180;
 
     const elevOffset = (elevation / 60) * 0.45;
-    const baseDist = deviceType === "macbook" ? 8.2 : deviceType === "ipad" ? 7.6 : 7.0;
+    const baseDist = deviceType === "macbook" ? 6.4 : deviceType === "ipad" ? 6.0 : 5.6;
     const dist = baseDist / Math.max(0.5, zoom);
 
     const rawBottomY = pivot.userData.bottomY ?? -1.6;
@@ -1133,16 +1166,10 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       scene.background = null; // Background CSS / Offscreen canvas draws solid, gradient, image, or alpha
     }
 
-    // Ensure screen map is bound
-    pivot.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        if (mat && mat.emissiveIntensity && mat.emissiveIntensity > 0.5 && screenTexRef.current) {
-          mat.map = screenTexRef.current;
-          mat.emissiveMap = screenTexRef.current;
-        }
-      }
-    });
+    if (screenMatRef.current && screenTexRef.current && screenMatRef.current.map !== screenTexRef.current) {
+      screenMatRef.current.map = screenTexRef.current;
+      screenMatRef.current.needsUpdate = true;
+    }
 
     renderOnceRef.current();
   }, [

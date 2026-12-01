@@ -16,6 +16,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useFigmaMessages } from "../hooks/useFigmaMessages";
+import { calculateMockupTransform } from "../../shared/mockup-transform";
 import {
   ThreeDDeviceStage,
   ThreeDStageHandle,
@@ -253,7 +254,7 @@ export const Mockup3DView: React.FC = () => {
 
     if (renderMode === "studio" && stageRef.current) {
       try {
-        const pngBytes = await stageRef.current.captureHighResPng(1600, 1200);
+        const pngBytes = await stageRef.current.captureHighResPng(2400, 1800);
         if (!pngBytes) {
           setIsGenerating(false);
           setResult({ success: false, error: "Could not capture 3D WebGL render." });
@@ -358,6 +359,7 @@ export const Mockup3DView: React.FC = () => {
 
   const shadowAlpha = shadowDepth / 100;
   const yawOffset = Math.sin((yaw * Math.PI) / 180) * 20;
+  const vectorMatrix = calculateMockupTransform(pitch, yaw);
 
   return (
     <div
@@ -1183,11 +1185,11 @@ export const Mockup3DView: React.FC = () => {
                 />
               </div>
 
-              {/* Vector CSS 3D Device Preview */}
+              {/* Vector CSS 3D Device Preview (1:1 matrix match with Figma relativeTransform) */}
               <div
                 style={{
-                  transform: `perspective(900px) rotateX(${pitch}deg) rotateY(${yaw}deg) translateY(-${elevation * 0.75}px)`,
-                  transformStyle: "preserve-3d",
+                  transform: `translateY(-${elevation * 0.75}px) matrix(${vectorMatrix.a}, ${vectorMatrix.c}, ${vectorMatrix.b}, ${vectorMatrix.d}, 0, 0)`,
+                  transformOrigin: "center center",
                   transition: isDragging ? "none" : "transform 0.15s cubic-bezier(0.2, 0.8, 0.4, 1)",
                   display: "flex",
                   flexDirection: "column",

@@ -101,12 +101,12 @@ export const App: React.FC = () => {
       <main
         className="app__content"
         style={{
-          padding: isStudioMode ? "10px 14px" : "16px 18px",
+          padding: "12px 16px",
           display: "flex",
           flexDirection: "column",
           flex: 1,
           height: "calc(100vh - 48px)",
-          overflow: isStudioMode ? "hidden" : "auto",
+          overflow: "hidden",
         }}
       >
         {currentView === "upload" && (
@@ -114,7 +114,7 @@ export const App: React.FC = () => {
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: isStudioMode ? "8px" : "16px",
+              gap: "12px",
               flex: 1,
               height: "100%",
               minHeight: 0,
