@@ -26,6 +26,8 @@ export interface Mockup3DResult {
   deviceType: string;
   mockupNodeId?: string;
   mockupNodeName?: string;
+  componentId?: string;
+  componentName?: string;
   width?: number;
   height?: number;
   details: string[];
@@ -69,61 +71,106 @@ export async function generateDeviceMockup(
     const shadowDepth = Math.max(0, Math.min(100, options.shadowDepth ?? 60));
     const showGlare = options.showGlare ?? true;
 
-    // 1. Resolve Target Frame from Canvas or create demo screen
+    // 1. Resolve Target Frame / Component from Canvas or create demo screen
+    let createdFallback = false;
     let sourceNode = await resolveTargetNode(options.nodeId);
     if (!sourceNode) {
       sourceNode = await createFallbackScreen(deviceType);
-      details.push(`Created sample ${deviceType.toUpperCase()} UI screen on canvas`);
+      createdFallback = true;
+      details.push(`Created sample ${deviceType.toUpperCase()} UI component on canvas`);
     }
 
-    const parent = sourceNode.parent || figma.currentPage;
+    const rawParent = sourceNode.parent;
+    const isDirectCanvasParent =
+      rawParent && (rawParent.type === "PAGE" || rawParent.type === "SECTION");
+    const parent: BaseNode & ChildrenMixin = isDirectCanvasParent
+      ? (rawParent as any)
+      : figma.currentPage;
 
-    // 2. Build Device Hardware Shell & Screen Container
+    const anchorBaseX = isDirectCanvasParent
+      ? sourceNode.x
+      : sourceNode.absoluteTransform[0][2];
+    const anchorBaseY = isDirectCanvasParent
+      ? sourceNode.y
+      : sourceNode.absoluteTransform[1][2];
+
+    // 2. Ensure a flat editable Main Component exists on canvas so user edits auto-update the 3D mockup
+    const { component: screenComponent, createdComponent } = await ensureScreenComponent(
+      sourceNode,
+      parent,
+      anchorBaseX,
+      anchorBaseY,
+      createdFallback,
+      details
+    );
+
+    // 3. Determine exact 1:1 adaptive device screen dimensions & proportional chassis scale
     let mockupGroup: FrameNode;
-    const srcW = sourceNode.width || 1;
-    const srcH = sourceNode.height || 1;
+    const srcW = screenComponent.width || 1;
+    const srcH = screenComponent.height || 1;
     const srcAspect = srcW / srcH;
 
     let screenWidth = 393;
     let screenHeight = 852;
+    let hwScale = 1;
 
     if (deviceType === "iphone") {
-      screenWidth = 393;
-      // Adapt height to match user's mobile frame aspect ratio so all buttons/navigation fit
-      if (srcAspect > 0.35 && srcAspect < 0.75) {
-        screenHeight = Math.round(screenWidth / srcAspect);
+      if (srcAspect >= 0.35 && srcAspect <= 0.75) {
+        if (srcW >= 260 && srcW <= 650) {
+          // Exact 1:1 pixel match — zero instance rescaling needed
+          screenWidth = srcW;
+          screenHeight = srcH;
+        } else {
+          screenWidth = 393;
+          screenHeight = Math.round(393 / srcAspect);
+        }
       } else {
+        screenWidth = 393;
         screenHeight = 852;
       }
-      mockupGroup = await buildIPhoneMockup(sourceNode, screenWidth, screenHeight, showGlare);
+      hwScale = screenWidth / 393;
+      mockupGroup = await buildIPhoneMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
     } else if (deviceType === "macbook") {
-      screenWidth = 1040;
-      // Adapt height to match user's desktop frame aspect ratio (e.g. 1440x1024 or 1440x900)
-      if (srcAspect > 1.1 && srcAspect < 2.2) {
-        screenHeight = Math.round(screenWidth / srcAspect);
+      if (srcAspect >= 1.1 && srcAspect <= 2.2) {
+        if (srcW >= 780 && srcW <= 2400) {
+          // Exact 1:1 pixel match — zero instance rescaling needed
+          screenWidth = srcW;
+          screenHeight = srcH;
+        } else {
+          screenWidth = 1040;
+          screenHeight = Math.round(1040 / srcAspect);
+        }
+      } else if (srcW >= 780 && srcW <= 2400 && srcAspect >= 0.55 && srcAspect < 1.1) {
+        // Tall desktop page: keep 1:1 width and clip cleanly to laptop display height from top
+        screenWidth = srcW;
+        screenHeight = Math.round(srcW / 1.45);
       } else {
+        screenWidth = 1040;
         screenHeight = 650;
       }
-      mockupGroup = await buildMacBookMockup(sourceNode, screenWidth, screenHeight, showGlare);
+      hwScale = screenWidth / 1040;
+      mockupGroup = await buildMacBookMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
     } else {
       // iPad
       const isLandscape = srcAspect > 1.0;
-      if (isLandscape) {
-        screenWidth = 1100;
-        screenHeight = Math.round(screenWidth / srcAspect);
-        screenHeight = Math.max(700, Math.min(880, screenHeight));
-      } else {
-        screenWidth = 820;
-        if (srcAspect > 0.5 && srcAspect < 1.0) {
-          screenHeight = Math.round(screenWidth / srcAspect);
+      const refW = isLandscape ? 1100 : 820;
+      if (srcAspect >= 0.5 && srcAspect <= 1.8) {
+        if (srcW >= 580 && srcW <= 1650) {
+          screenWidth = srcW;
+          screenHeight = srcH;
         } else {
-          screenHeight = 1180;
+          screenWidth = refW;
+          screenHeight = Math.round(refW / srcAspect);
         }
+      } else {
+        screenWidth = refW;
+        screenHeight = isLandscape ? 780 : 1180;
       }
-      mockupGroup = await buildIPadMockup(sourceNode, screenWidth, screenHeight, showGlare);
+      hwScale = screenWidth / refW;
+      mockupGroup = await buildIPadMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
     }
 
-    // 3. Create Ambient Contact Drop Shadow System
+    // 4. Create Ambient Contact Drop Shadow System
     const shadowGroup = createMockupFloorShadows(
       mockupGroup.width,
       mockupGroup.height,
@@ -133,27 +180,33 @@ export async function generateDeviceMockup(
       shadowDepth
     );
 
-    // 4. Master Wrap Frame
+    // 5. Master Wrap Frame (placed cleanly next to the editable Screen Component)
     const masterFrame = figma.createFrame();
     masterFrame.name = `3D Mockup — ${deviceType.toUpperCase()} (${sourceNode.name})`;
     masterFrame.clipsContent = false;
     masterFrame.fills = []; // transparent container
 
-    const margin = 140 + elevation;
+    const margin = Math.round(Math.max(140, mockupGroup.width * 0.14) + elevation);
     masterFrame.resize(mockupGroup.width + margin * 2, mockupGroup.height + margin * 2);
-    masterFrame.x = sourceNode.x + sourceNode.width + 100;
-    masterFrame.y = sourceNode.y;
+
+    if (createdComponent || createdFallback) {
+      masterFrame.x = screenComponent.x + screenComponent.width + 80;
+      masterFrame.y = screenComponent.y;
+    } else {
+      masterFrame.x = anchorBaseX + sourceNode.width + 80;
+      masterFrame.y = anchorBaseY;
+    }
 
     // Position shadows at base
     shadowGroup.x = margin;
-    shadowGroup.y = margin + mockupGroup.height - 40 + elevation;
+    shadowGroup.y = margin + mockupGroup.height - Math.round(40 * hwScale) + elevation;
     masterFrame.appendChild(shadowGroup);
 
     // Position device with elevation offset
     mockupGroup.x = margin;
     mockupGroup.y = margin - elevation;
 
-    // 5. Apply Affine 3D Matrix Projection to Device
+    // 6. Apply Affine 3D Matrix Projection to Device
     const matrix = calculateMockupTransform(pitch, yaw);
     const origX = mockupGroup.x;
     const origY = mockupGroup.y;
@@ -171,7 +224,6 @@ export async function generateDeviceMockup(
       );
     } catch (err: any) {
       console.warn("[3D Mockup] relativeTransform note:", err);
-      // Fallback: apply rotation degrees
       mockupGroup.rotation = -yaw * 0.4;
     }
 
@@ -179,7 +231,9 @@ export async function generateDeviceMockup(
     parent.appendChild(masterFrame);
 
     figma.currentPage.selection = [masterFrame];
-    figma.viewport.scrollAndZoomIntoView([masterFrame]);
+    figma.viewport.scrollAndZoomIntoView(
+      createdComponent ? [screenComponent, masterFrame] : [masterFrame]
+    );
 
     details.push(`Generated realistic vector ${deviceType.toUpperCase()} hardware chassis`);
     details.push(`Constructed layered soft contact shadows (Elevation: ${elevation}px, Shadow: ${shadowDepth}%)`);
@@ -190,6 +244,8 @@ export async function generateDeviceMockup(
       deviceType,
       mockupNodeId: masterFrame.id,
       mockupNodeName: masterFrame.name,
+      componentId: screenComponent.id,
+      componentName: screenComponent.name,
       width: masterFrame.width,
       height: masterFrame.height,
       details,
@@ -208,15 +264,17 @@ export async function generateDeviceMockup(
 // ─── iPhone Mockup Builder ───────────────────────────────────
 
 async function buildIPhoneMockup(
-  sourceNode: FrameNode | ComponentNode,
+  screenComponent: ComponentNode,
   screenWidth: number,
   screenHeight: number,
+  hwScale: number,
   showGlare: boolean
 ): Promise<FrameNode> {
-  const bezel = 14;
+  const bezel = Math.max(10, Math.round(14 * hwScale));
   const chassisW = screenWidth + bezel * 2;
   const chassisH = screenHeight + bezel * 2;
-  const cornerR = 52;
+  const cornerR = Math.round(52 * hwScale);
+  const screenCornerR = Math.round(44 * hwScale);
 
   const device = figma.createFrame();
   device.name = "iPhone 16 Pro Chassis";
@@ -248,7 +306,7 @@ async function buildIPhoneMockup(
       opacity: 0.65,
     },
   ];
-  device.strokeWeight = 2;
+  device.strokeWeight = Math.max(1.5, Math.round(2 * hwScale * 10) / 10);
   device.strokeAlign = "INSIDE";
 
   // Screen Container
@@ -257,28 +315,31 @@ async function buildIPhoneMockup(
   screen.resize(screenWidth, screenHeight);
   screen.x = bezel;
   screen.y = bezel;
-  screen.cornerRadius = 44;
+  screen.cornerRadius = screenCornerR;
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  // Clone source content into screen
-  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  // Embed live Component Instance into screen
+  embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
 
   // Dynamic Island
+  const islandW = Math.round(126 * hwScale);
+  const islandH = Math.round(36 * hwScale);
   const dynamicIsland = figma.createFrame();
   dynamicIsland.name = "Dynamic Island";
-  dynamicIsland.resize(126, 36);
-  dynamicIsland.cornerRadius = 18;
-  dynamicIsland.x = (screenWidth - 126) / 2;
-  dynamicIsland.y = 12;
+  dynamicIsland.resize(islandW, islandH);
+  dynamicIsland.cornerRadius = Math.round(18 * hwScale);
+  dynamicIsland.x = Math.round((screenWidth - islandW) / 2);
+  dynamicIsland.y = Math.round(12 * hwScale);
   dynamicIsland.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
   // Camera lens dot
+  const lensSize = Math.round(12 * hwScale);
   const lens = figma.createEllipse();
   lens.name = "Camera Lens";
-  lens.resize(12, 12);
-  lens.x = 98;
-  lens.y = 12;
+  lens.resize(lensSize, lensSize);
+  lens.x = Math.round(98 * hwScale);
+  lens.y = Math.round((islandH - lensSize) / 2);
   lens.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.12, b: 0.22 } }];
   lens.strokes = [{ type: "SOLID", color: { r: 0.15, g: 0.25, b: 0.4 }, opacity: 0.6 }];
   lens.strokeWeight = 1;
@@ -288,7 +349,7 @@ async function buildIPhoneMockup(
 
   // Glare Reflection Overlay
   if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, 44);
+    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
     screen.appendChild(glare);
   }
 
@@ -299,18 +360,20 @@ async function buildIPhoneMockup(
 // ─── MacBook Mockup Builder ──────────────────────────────────
 
 async function buildMacBookMockup(
-  sourceNode: FrameNode | ComponentNode,
+  screenComponent: ComponentNode,
   screenWidth: number,
   screenHeight: number,
+  hwScale: number,
   showGlare: boolean
 ): Promise<FrameNode> {
-  const topBezel = 20;
-  const sideBezel = 16;
-  const bottomBezel = 28;
+  const topBezel = Math.round(20 * hwScale);
+  const sideBezel = Math.round(16 * hwScale);
+  const bottomBezel = Math.round(28 * hwScale);
   const lidW = screenWidth + sideBezel * 2;
   const lidH = screenHeight + topBezel + bottomBezel;
-  const baseH = 90;
+  const baseH = Math.round(90 * hwScale);
   const totalH = lidH + baseH;
+  const screenCornerR = Math.round(8 * hwScale);
 
   const device = figma.createFrame();
   device.name = "MacBook Pro Chassis";
@@ -322,7 +385,7 @@ async function buildMacBookMockup(
   const lid = figma.createFrame();
   lid.name = "Display Lid";
   lid.resize(lidW, lidH);
-  lid.cornerRadius = 18;
+  lid.cornerRadius = Math.round(18 * hwScale);
   lid.clipsContent = true;
 
   // Space gray anodized aluminum
@@ -347,7 +410,7 @@ async function buildMacBookMockup(
       opacity: 0.5,
     },
   ];
-  lid.strokeWeight = 1.5;
+  lid.strokeWeight = Math.max(1.5, Math.round(1.5 * hwScale * 10) / 10);
 
   // Display Screen
   const screen = figma.createFrame();
@@ -355,31 +418,34 @@ async function buildMacBookMockup(
   screen.resize(screenWidth, screenHeight);
   screen.x = sideBezel;
   screen.y = topBezel;
-  screen.cornerRadius = 8;
+  screen.cornerRadius = screenCornerR;
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
 
   // Webcam Notch
+  const notchW = Math.round(140 * hwScale);
+  const notchH = Math.round(24 * hwScale);
   const notch = figma.createFrame();
   notch.name = "Webcam Notch";
-  notch.resize(140, 24);
-  notch.cornerRadius = 6;
-  notch.x = (screenWidth - 140) / 2;
+  notch.resize(notchW, notchH);
+  notch.cornerRadius = Math.round(6 * hwScale);
+  notch.x = Math.round((screenWidth - notchW) / 2);
   notch.y = 0;
   notch.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
+  const camSize = Math.round(8 * hwScale);
   const camDot = figma.createEllipse();
-  camDot.resize(8, 8);
-  camDot.x = 66;
-  camDot.y = 8;
+  camDot.resize(camSize, camSize);
+  camDot.x = Math.round((notchW - camSize) / 2);
+  camDot.y = Math.round((notchH - camSize) / 2);
   camDot.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.14, b: 0.25 } }];
   notch.appendChild(camDot);
   screen.appendChild(notch);
 
   if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, 8);
+    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
     screen.appendChild(glare);
   }
 
@@ -391,10 +457,10 @@ async function buildMacBookMockup(
     const logoText = figma.createText();
     logoText.fontName = font;
     logoText.characters = "MacBook Pro";
-    logoText.fontSize = 9;
+    logoText.fontSize = Math.max(8, Math.round(9 * hwScale));
     logoText.fills = [{ type: "SOLID", color: { r: 0.32, g: 0.35, b: 0.4 } }];
-    logoText.x = (lidW - 60) / 2;
-    logoText.y = lidH - 18;
+    logoText.x = Math.round((lidW - logoText.width) / 2);
+    logoText.y = lidH - Math.round(18 * hwScale);
     lid.appendChild(logoText);
   } catch { }
 
@@ -403,11 +469,12 @@ async function buildMacBookMockup(
   // 2. Keyboard Base Deck Frame
   const baseDeck = figma.createFrame();
   baseDeck.name = "Base Deck";
-  const deckW = lidW + 36;
+  const deckExtra = Math.round(36 * hwScale);
+  const deckW = lidW + deckExtra;
   baseDeck.resize(deckW, baseH);
-  baseDeck.x = -18;
-  baseDeck.y = lidH - 8;
-  baseDeck.cornerRadius = 10;
+  baseDeck.x = -Math.round(deckExtra / 2);
+  baseDeck.y = lidH - Math.round(8 * hwScale);
+  baseDeck.cornerRadius = Math.round(10 * hwScale);
   baseDeck.fills = [
     {
       type: "GRADIENT_LINEAR",
@@ -432,23 +499,27 @@ async function buildMacBookMockup(
   baseDeck.strokeWeight = 1;
 
   // Trackpad indentation
+  const tpW = Math.round(220 * hwScale);
+  const tpH = Math.round(54 * hwScale);
   const trackpad = figma.createRectangle();
   trackpad.name = "Force Touch Trackpad";
-  trackpad.resize(220, 54);
-  trackpad.x = (deckW - 220) / 2;
-  trackpad.y = 16;
-  trackpad.cornerRadius = 6;
+  trackpad.resize(tpW, tpH);
+  trackpad.x = Math.round((deckW - tpW) / 2);
+  trackpad.y = Math.round(16 * hwScale);
+  trackpad.cornerRadius = Math.round(6 * hwScale);
   trackpad.fills = [{ type: "SOLID", color: { r: 0.16, g: 0.17, b: 0.19 } }];
   trackpad.strokes = [{ type: "SOLID", color: { r: 0.25, g: 0.28, b: 0.32 }, opacity: 0.5 }];
   trackpad.strokeWeight = 1;
   baseDeck.appendChild(trackpad);
 
   // Front thumb notch opener
+  const tnW = Math.round(80 * hwScale);
+  const tnH = Math.max(4, Math.round(5 * hwScale));
   const thumbNotch = figma.createRectangle();
   thumbNotch.name = "Thumb Notch";
-  thumbNotch.resize(80, 5);
-  thumbNotch.x = (deckW - 80) / 2;
-  thumbNotch.y = baseH - 5;
+  thumbNotch.resize(tnW, tnH);
+  thumbNotch.x = Math.round((deckW - tnW) / 2);
+  thumbNotch.y = baseH - tnH;
   thumbNotch.cornerRadius = 2;
   thumbNotch.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.11 } }];
   baseDeck.appendChild(thumbNotch);
@@ -461,15 +532,17 @@ async function buildMacBookMockup(
 // ─── iPad Mockup Builder ─────────────────────────────────────
 
 async function buildIPadMockup(
-  sourceNode: FrameNode | ComponentNode,
+  screenComponent: ComponentNode,
   screenWidth: number,
   screenHeight: number,
+  hwScale: number,
   showGlare: boolean
 ): Promise<FrameNode> {
-  const bezel = 22;
+  const bezel = Math.max(16, Math.round(22 * hwScale));
   const chassisW = screenWidth + bezel * 2;
   const chassisH = screenHeight + bezel * 2;
-  const cornerR = 36;
+  const cornerR = Math.round(36 * hwScale);
+  const screenCornerR = Math.round(24 * hwScale);
 
   const device = figma.createFrame();
   device.name = "iPad Pro Chassis";
@@ -499,7 +572,7 @@ async function buildIPadMockup(
       opacity: 0.6,
     },
   ];
-  device.strokeWeight = 1.5;
+  device.strokeWeight = Math.max(1.5, Math.round(1.5 * hwScale * 10) / 10);
 
   // Screen Container
   const screen = figma.createFrame();
@@ -507,25 +580,26 @@ async function buildIPadMockup(
   screen.resize(screenWidth, screenHeight);
   screen.x = bezel;
   screen.y = bezel;
-  screen.cornerRadius = 24;
+  screen.cornerRadius = screenCornerR;
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  await embedSourceContent(sourceNode, screen, screenWidth, screenHeight);
+  embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
 
   // Front camera pinhole on top bezel
+  const camSize = Math.round(8 * hwScale);
   const camDot = figma.createEllipse();
   camDot.name = "Front Camera";
-  camDot.resize(8, 8);
-  camDot.x = chassisW / 2 - 4;
-  camDot.y = bezel / 2 - 4;
+  camDot.resize(camSize, camSize);
+  camDot.x = Math.round(chassisW / 2 - camSize / 2);
+  camDot.y = Math.round(bezel / 2 - camSize / 2);
   camDot.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.08, b: 0.14 } }];
   camDot.strokes = [{ type: "SOLID", color: { r: 0.2, g: 0.25, b: 0.35 }, opacity: 0.5 }];
   camDot.strokeWeight = 1;
   device.appendChild(camDot);
 
   if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, 24);
+    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
     screen.appendChild(glare);
   }
 
@@ -621,60 +695,148 @@ function createMockupFloorShadows(
   return container;
 }
 
-// ─── Content Helpers ─────────────────────────────────────────
+// ─── Component & Content Helpers ─────────────────────────────
 
-async function embedSourceContent(
-  sourceNode: FrameNode | ComponentNode,
+async function ensureScreenComponent(
+  sourceNode: FrameNode | ComponentNode | InstanceNode,
+  parent: BaseNode & ChildrenMixin,
+  anchorBaseX: number,
+  anchorBaseY: number,
+  createdFallback: boolean,
+  details: string[]
+): Promise<{ component: ComponentNode; createdComponent: boolean }> {
+  // If user already selected a Main Component, link directly so editing it auto-updates mockups
+  if (sourceNode.type === "COMPONENT") {
+    details.push(`Linked live screen instance to Component "${sourceNode.name}" — edits auto-sync to 3D mockup`);
+    return { component: sourceNode, createdComponent: false };
+  }
+
+  let workingFrame: FrameNode;
+
+  if (sourceNode.type === "INSTANCE") {
+    const clonedInstance = sourceNode.clone();
+    parent.appendChild(clonedInstance);
+    workingFrame = clonedInstance.detachInstance();
+  } else if (createdFallback) {
+    workingFrame = sourceNode;
+  } else {
+    workingFrame = sourceNode.clone();
+    parent.appendChild(workingFrame);
+  }
+
+  let component: ComponentNode;
+  if (typeof (figma as any).createComponentFromNode === "function") {
+    try {
+      component = (figma as any).createComponentFromNode(workingFrame) as ComponentNode;
+    } catch (err) {
+      console.warn("[3D Mockup] createComponentFromNode fallback:", err);
+      component = convertFrameToComponentFallback(workingFrame, parent);
+    }
+  } else {
+    component = convertFrameToComponentFallback(workingFrame, parent);
+  }
+
+  component.name = createdFallback
+    ? `❖ ${sourceNode.name}`
+    : `❖ ${sourceNode.name} (Mockup Screen)`;
+
+  if (!createdFallback) {
+    component.x = anchorBaseX + sourceNode.width + 80;
+    component.y = anchorBaseY;
+  }
+
+  details.push(
+    `Generated editable Component "${component.name}" — edit this flat component to auto-update the 3D mockup`
+  );
+  return { component, createdComponent: true };
+}
+
+function convertFrameToComponentFallback(
+  frame: FrameNode,
+  parent: BaseNode & ChildrenMixin
+): ComponentNode {
+  const comp = figma.createComponent();
+  comp.name = frame.name;
+  comp.resize(Math.max(1, frame.width), Math.max(1, frame.height));
+  comp.x = frame.x;
+  comp.y = frame.y;
+
+  try {
+    comp.fills = frame.fills;
+    comp.strokes = frame.strokes;
+    comp.strokeWeight = frame.strokeWeight;
+    comp.strokeAlign = frame.strokeAlign;
+    comp.effects = frame.effects;
+    comp.clipsContent = frame.clipsContent;
+    if (typeof frame.cornerRadius === "number") {
+      comp.cornerRadius = frame.cornerRadius;
+    }
+    if (frame.layoutMode !== "NONE") {
+      comp.layoutMode = frame.layoutMode;
+      comp.primaryAxisSizingMode = frame.primaryAxisSizingMode;
+      comp.counterAxisSizingMode = frame.counterAxisSizingMode;
+      comp.primaryAxisAlignItems = frame.primaryAxisAlignItems;
+      comp.counterAxisAlignItems = frame.counterAxisAlignItems;
+      comp.paddingTop = frame.paddingTop;
+      comp.paddingRight = frame.paddingRight;
+      comp.paddingBottom = frame.paddingBottom;
+      comp.paddingLeft = frame.paddingLeft;
+      comp.itemSpacing = frame.itemSpacing;
+    }
+  } catch {}
+
+  for (const child of [...frame.children]) {
+    comp.appendChild(child);
+  }
+
+  parent.appendChild(comp);
+  frame.remove();
+  return comp;
+}
+
+function embedSourceContent(
+  screenComponent: ComponentNode,
   screenContainer: FrameNode,
   targetW: number,
   targetH: number
 ) {
-  try {
-    // 1. Crystal-clear 2x Retina screen export: captures exact visual layout without clipping
-    const bytes = await sourceNode.exportAsync({
-      format: "PNG",
-      constraint: { type: "SCALE", value: 2 },
-    });
-    const image = figma.createImage(bytes);
-    screenContainer.fills = [
-      {
-        type: "IMAGE",
-        scaleMode: "FILL",
-        imageHash: image.hash,
-      },
-    ];
-  } catch (err) {
-    console.warn("[embedSourceContent] Image export note:", err);
-    // Fallback: clone scaled proportionally via relativeTransform
-    const clone = (sourceNode as any).clone();
-    clone.name = "Screen Content";
-    const sX = targetW / clone.width;
-    const sY = targetH / clone.height;
-    clone.relativeTransform = [
-      [sX, 0, 0],
-      [0, sY, 0],
-    ];
-    screenContainer.appendChild(clone);
+  const instance = screenComponent.createInstance();
+  instance.name = `${screenComponent.name} (Live Screen)`;
+
+  const compW = instance.width || targetW;
+  const compH = instance.height || targetH;
+
+  // Match UI preview behavior (objectFit: cover, top center); when aspect matches, scale === 1 (zero rescale!)
+  const scale = Math.max(targetW / compW, targetH / compH);
+  if (Math.abs(scale - 1) > 0.01) {
+    instance.rescale(scale);
   }
+
+  instance.x = Math.round((targetW - instance.width) / 2);
+  instance.y = 0;
+
+  screenContainer.appendChild(instance);
 }
 
-async function resolveTargetNode(nodeId?: string): Promise<FrameNode | ComponentNode | null> {
+async function resolveTargetNode(
+  nodeId?: string
+): Promise<FrameNode | ComponentNode | InstanceNode | null> {
   if (nodeId) {
     const node = await figma.getNodeByIdAsync(nodeId);
-    if (node && (node.type === "FRAME" || node.type === "COMPONENT")) {
+    if (node && (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE")) {
       return node as any;
     }
   }
 
   const selection = figma.currentPage.selection;
-  if (selection.length > 0) {
-    const first = selection[0];
-    if (first.type === "FRAME" || first.type === "COMPONENT") {
+  const first = selection[0];
+  if (first) {
+    if (first.type === "FRAME" || first.type === "COMPONENT" || first.type === "INSTANCE") {
       return first as any;
     }
     let curr: any = first.parent;
     while (curr && curr.type !== "PAGE") {
-      if (curr.type === "FRAME" || curr.type === "COMPONENT") {
+      if (curr.type === "FRAME" || curr.type === "COMPONENT" || curr.type === "INSTANCE") {
         return curr;
       }
       curr = curr.parent;

@@ -3015,6 +3015,8 @@ async function handleCreate3DMockup(payload: any = {}): Promise<void> {
         deviceType: result.deviceType,
         mockupNodeId: result.mockupNodeId,
         mockupNodeName: result.mockupNodeName,
+        componentId: result.componentId,
+        componentName: result.componentName,
         width: result.width,
         height: result.height,
         details: result.details,

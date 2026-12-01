@@ -57,6 +57,8 @@ export const Mockup3DView: React.FC = () => {
     deviceType?: string;
     mockupNodeId?: string;
     mockupNodeName?: string;
+    componentId?: string;
+    componentName?: string;
     details?: string[];
     error?: string;
   } | null>(null);
@@ -75,19 +77,26 @@ export const Mockup3DView: React.FC = () => {
       if (msg.type === "CANVAS_SELECTION_RESULT") {
         const selection = msg.payload?.selection || [];
         const previewUrl = msg.payload?.previewDataUrl || selection[0]?.previewDataUrl || null;
-        setSelectedPreviewUrl(previewUrl);
 
         if (selection.length > 0) {
-          setSelectedFrame(selection[0]);
+          const picked = selection[0];
+          // Don't replace user's source screen preview or device choice when selecting the generated 3D mockup itself
+          if (typeof picked.name === "string" && picked.name.startsWith("3D Mockup — ")) {
+            return;
+          }
+
+          setSelectedPreviewUrl(previewUrl);
+          setSelectedFrame(picked);
           // Auto-select template matching aspect ratio
-          if (selection[0].width > selection[0].height) {
+          if (picked.width > picked.height) {
             setDeviceType("macbook");
-          } else if (selection[0].width >= 700) {
+          } else if (picked.width >= 700) {
             setDeviceType("ipad");
           } else {
             setDeviceType("iphone");
           }
         } else {
+          setSelectedPreviewUrl(null);
           setSelectedFrame(null);
         }
       } else if (msg.type === "CREATE_3D_MOCKUP_RESULT") {
@@ -525,27 +534,47 @@ export const Mockup3DView: React.FC = () => {
               flexShrink: 0,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
               <span style={{ fontWeight: 600, fontSize: "11.5px", color: result.success ? "#10B981" : "#EF4444" }}>
                 {result.success ? "✅ 3D Mockup Generated!" : "❌ Mockup Failed"}
               </span>
-              {result.mockupNodeId && (
-                <button
-                  onClick={() => handleZoom(result.mockupNodeId)}
-                  style={{
-                    background: "rgba(16, 185, 129, 0.2)",
-                    border: "none",
-                    color: "#10B981",
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  🔍 Zoom
-                </button>
-              )}
+              <div style={{ display: "flex", gap: "4px" }}>
+                {result.componentId && (
+                  <button
+                    onClick={() => handleZoom(result.componentId)}
+                    title={result.componentName || "Jump to editable screen component"}
+                    style={{
+                      background: "rgba(139, 92, 246, 0.2)",
+                      border: "none",
+                      color: "#A78BFA",
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ❖ Component
+                  </button>
+                )}
+                {result.mockupNodeId && (
+                  <button
+                    onClick={() => handleZoom(result.mockupNodeId)}
+                    style={{
+                      background: "rgba(16, 185, 129, 0.2)",
+                      border: "none",
+                      color: "#10B981",
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔍 Mockup
+                  </button>
+                )}
+              </div>
             </div>
 
             {result.details && result.details.length > 0 && (
