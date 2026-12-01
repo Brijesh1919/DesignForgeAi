@@ -219,6 +219,28 @@ export type UIToPluginMessage =
         elevation: number;
         shadowDepth: number;
         showGlare?: boolean;
+        background?: {
+          mode: "transparent" | "solid" | "gradient" | "scene" | "image";
+          solidColor?: string;
+          gradientStart?: string;
+          gradientEnd?: string;
+          gradientAngle?: number;
+          scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep";
+          imageDataUrl?: string | null;
+        };
+      };
+    }
+  | {
+      type: "EXECUTE_CREATE_STUDIO_3D_MOCKUP";
+      payload: {
+        requestId?: string;
+        imageBytes: number[];
+        deviceType: "iphone" | "macbook" | "ipad";
+        sourceNodeId?: string;
+        width?: number;
+        height?: number;
+        existingMockupId?: string;
+        studioSettings?: Record<string, any>;
       };
     };
 

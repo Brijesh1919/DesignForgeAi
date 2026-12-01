@@ -11,6 +11,16 @@
 
 import { loadFont } from "../utils/font-loader";
 
+export interface MockupBackgroundConfig {
+  mode: "transparent" | "solid" | "gradient" | "scene" | "image";
+  solidColor?: string;
+  gradientStart?: string;
+  gradientEnd?: string;
+  gradientAngle?: number;
+  scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep";
+  imageDataUrl?: string | null;
+}
+
 export interface Mockup3DOptions {
   nodeId?: string;
   deviceType: "iphone" | "macbook" | "ipad";
@@ -19,6 +29,17 @@ export interface Mockup3DOptions {
   elevation: number; // px: 0 to 60
   shadowDepth: number; // %: 0 to 100
   showGlare?: boolean;
+  background?: MockupBackgroundConfig;
+}
+
+export interface StudioMockupOptions {
+  imageBytes: number[];
+  deviceType: "iphone" | "macbook" | "ipad";
+  sourceNodeId?: string;
+  width?: number;
+  height?: number;
+  existingMockupId?: string;
+  studioSettings?: Record<string, any>;
 }
 
 export interface Mockup3DResult {
@@ -183,8 +204,10 @@ export async function generateDeviceMockup(
     // 5. Master Wrap Frame (placed cleanly next to the editable Screen Component)
     const masterFrame = figma.createFrame();
     masterFrame.name = `3D Mockup — ${deviceType.toUpperCase()} (${sourceNode.name})`;
-    masterFrame.clipsContent = false;
-    masterFrame.fills = []; // transparent container
+    const hasCustomBg = options.background && options.background.mode !== "transparent";
+    masterFrame.clipsContent = Boolean(hasCustomBg);
+    masterFrame.cornerRadius = hasCustomBg ? 28 : 0;
+    applyBackgroundToFrame(masterFrame, options.background);
 
     const margin = Math.round(Math.max(140, mockupGroup.width * 0.14) + elevation);
     masterFrame.resize(mockupGroup.width + margin * 2, mockupGroup.height + margin * 2);
@@ -929,4 +952,205 @@ async function createFallbackScreen(deviceType: "iphone" | "macbook" | "ipad"): 
 
   figma.currentPage.appendChild(frame);
   return frame;
+}
+
+// ─── WebGL 3D Studio Placement & Background Helpers ──────────
+
+export async function placeStudio3DMockup(
+  options: StudioMockupOptions
+): Promise<Mockup3DResult> {
+  const details: string[] = [];
+  try {
+    const deviceType = options.deviceType || "iphone";
+    const bytes = new Uint8Array(options.imageBytes);
+    const image = figma.createImage(bytes);
+
+    let frame: FrameNode | null = null;
+    if (options.existingMockupId) {
+      const existing = await figma.getNodeByIdAsync(options.existingMockupId);
+      if (existing && existing.type === "FRAME") {
+        frame = existing;
+      }
+    }
+
+    const sourceNode = await resolveTargetNode(options.sourceNodeId);
+    const sourceName = sourceNode ? sourceNode.name : "Design";
+
+    const frameW = options.width || 1000;
+    const frameH = options.height || 750;
+    const bgMode = options.studioSettings?.background?.mode || "transparent";
+
+    if (!frame) {
+      frame = figma.createFrame();
+      frame.name = `3D Studio Mockup — ${deviceType.toUpperCase()} (${sourceName})`;
+      frame.resize(frameW, frameH);
+      frame.clipsContent = true;
+
+      if (sourceNode) {
+        const rawParent = sourceNode.parent;
+        const isDirect = rawParent && (rawParent.type === "PAGE" || rawParent.type === "SECTION");
+        const parent: BaseNode & ChildrenMixin = isDirect ? (rawParent as any) : figma.currentPage;
+        const baseX = isDirect ? sourceNode.x : sourceNode.absoluteTransform[0][2];
+        const baseY = isDirect ? sourceNode.y : sourceNode.absoluteTransform[1][2];
+        frame.x = baseX + sourceNode.width + 100;
+        frame.y = baseY;
+        parent.appendChild(frame);
+      } else {
+        figma.currentPage.appendChild(frame);
+      }
+      details.push(`Placed true 3D WebGL ${deviceType.toUpperCase()} Studio render on canvas`);
+    } else {
+      details.push(`Synced updated screen texture into existing 3D Studio Mockup`);
+    }
+
+    frame.cornerRadius = bgMode === "transparent" ? 0 : 24;
+    frame.fills = [
+      {
+        type: "IMAGE",
+        scaleMode: "FILL",
+        imageHash: image.hash,
+      },
+    ];
+
+    try {
+      frame.setPluginData(
+        "designforge_3d_studio",
+        JSON.stringify({
+          sourceNodeId: sourceNode?.id || options.sourceNodeId || null,
+          deviceType,
+          studioSettings: options.studioSettings || {},
+          updatedAt: Date.now(),
+        })
+      );
+    } catch {}
+
+    figma.currentPage.selection = [frame];
+    figma.viewport.scrollAndZoomIntoView([frame]);
+
+    if (sourceNode) {
+      details.push(`Linked screen source "${sourceNode.name}" (select mockup & click Sync Screen after edits)`);
+    }
+
+    return {
+      success: true,
+      deviceType,
+      mockupNodeId: frame.id,
+      mockupNodeName: frame.name,
+      componentId: sourceNode?.id,
+      componentName: sourceNode?.name,
+      width: frame.width,
+      height: frame.height,
+      details,
+    };
+  } catch (error: any) {
+    console.error("[3D Studio] Error placing mockup:", error);
+    return {
+      success: false,
+      deviceType: options.deviceType || "iphone",
+      details,
+      error: error.message || String(error),
+    };
+  }
+}
+
+function applyBackgroundToFrame(frame: FrameNode, background?: MockupBackgroundConfig) {
+  if (!background || background.mode === "transparent") {
+    frame.fills = [];
+    return;
+  }
+
+  if (background.mode === "solid") {
+    frame.fills = [{ type: "SOLID", color: hexToRgb(background.solidColor || "#0F172A") }];
+    return;
+  }
+
+  if (background.mode === "gradient" || background.mode === "scene") {
+    let startHex = background.gradientStart || "#1E1B4B";
+    let endHex = background.gradientEnd || "#0F172A";
+    let angleDeg = background.gradientAngle ?? 135;
+
+    if (background.mode === "scene") {
+      if (background.scenePreset === "warm-wood") {
+        startHex = "#4A3423";
+        endHex = "#24170F";
+        angleDeg = 180;
+      } else if (background.scenePreset === "studio-sweep") {
+        startHex = "#F1F5F9";
+        endHex = "#CBD5E1";
+        angleDeg = 180;
+      } else {
+        startHex = "#1E222B";
+        endHex = "#090B10";
+        angleDeg = 180;
+      }
+    }
+
+    const rad = ((angleDeg - 90) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    frame.fills = [
+      {
+        type: "GRADIENT_LINEAR",
+        gradientTransform: [
+          [cos, sin, 0.5 - cos * 0.5 - sin * 0.5],
+          [-sin, cos, 0.5 + sin * 0.5 - cos * 0.5],
+        ],
+        gradientStops: [
+          { position: 0, color: { ...hexToRgb(startHex), a: 1 } },
+          { position: 1, color: { ...hexToRgb(endHex), a: 1 } },
+        ],
+      },
+    ];
+    return;
+  }
+
+  if (background.mode === "image" && background.imageDataUrl) {
+    try {
+      const bytes = decodeDataUrlToBytes(background.imageDataUrl);
+      if (bytes) {
+        const img = figma.createImage(bytes);
+        frame.fills = [{ type: "IMAGE", scaleMode: "FILL", imageHash: img.hash }];
+        return;
+      }
+    } catch (err) {
+      console.warn("[applyBackgroundToFrame] Failed to decode image background:", err);
+    }
+    frame.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.08, b: 0.12 } }];
+  }
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace("#", "").trim();
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return { r: 0.06, g: 0.09, b: 0.16 };
+  return {
+    r: ((num >> 16) & 255) / 255,
+    g: ((num >> 8) & 255) / 255,
+    b: (num & 255) / 255,
+  };
+}
+
+function decodeDataUrlToBytes(dataUrl: string): Uint8Array | null {
+  const commaIdx = dataUrl.indexOf(",");
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  if (typeof (figma as any).base64Decode === "function") {
+    return (figma as any).base64Decode(base64);
+  }
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const enc1 = chars.indexOf(clean[i] || "=");
+    const enc2 = chars.indexOf(clean[i + 1] || "=");
+    const enc3 = chars.indexOf(clean[i + 2] || "=");
+    const enc4 = chars.indexOf(clean[i + 3] || "=");
+    const chr1 = (enc1 << 2) | (enc2 >> 4);
+    const chr2 = ((enc2 & 15) << 4) | (enc3 >> 2);
+    const chr3 = ((enc3 & 3) << 6) | enc4;
+    bytes.push(chr1);
+    if (enc3 !== 64 && enc3 !== -1) bytes.push(chr2);
+    if (enc4 !== 64 && enc4 !== -1) bytes.push(chr3);
+  }
+  return new Uint8Array(bytes);
 }

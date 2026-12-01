@@ -43,7 +43,7 @@ import { generateColorSwitcherComponent } from "./generators/color-switcher-comp
 import { generateLoaderBufferAnimation } from "./generators/loader-buffer-animator";
 import { convertToResponsiveFrame } from "./generators/responsive-converter";
 import { apply3DPreset } from "./generators/presets-3d-generator";
-import { generateDeviceMockup } from "./generators/mockup-3d-generator";
+import { generateDeviceMockup, placeStudio3DMockup } from "./generators/mockup-3d-generator";
 
 // ─── Plugin Init ─────────────────────────────────────────────
 
@@ -163,6 +163,10 @@ figma.ui.onmessage = async (msg: UIToPluginMessage) => {
 
     case "EXECUTE_CREATE_3D_MOCKUP":
       await handleCreate3DMockup(msg.payload);
+      break;
+
+    case "EXECUTE_CREATE_STUDIO_3D_MOCKUP":
+      await handleCreateStudio3DMockup(msg.payload);
       break;
 
     case "EXECUTE_EVAL_SCRIPT":
@@ -337,12 +341,35 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
     const nodes = selection.map((node) => inspectNodeSummary(node, 0));
 
     let previewDataUrl: string | undefined = undefined;
+    let studioMeta: any = undefined;
     if (selection.length > 0) {
       try {
         const targetNode = selection[0];
-        const maxDim = Math.max(targetNode.width || 1, targetNode.height || 1);
-        const scale = Math.min(1.5, Math.max(0.2, 480 / maxDim));
-        const bytes = await targetNode.exportAsync({
+        let exportNode: SceneNode = targetNode;
+
+        // If user selected a 3D Studio Mockup, read saved pluginData & export its live linked source frame
+        if (targetNode && typeof (targetNode as any).getPluginData === "function") {
+          const rawMeta = (targetNode as any).getPluginData("designforge_3d_studio");
+          if (rawMeta) {
+            try {
+              const parsed = JSON.parse(rawMeta);
+              studioMeta = { ...parsed, existingMockupId: targetNode.id };
+              if (parsed.sourceNodeId) {
+                const linkedSource = (await figma.getNodeByIdAsync(parsed.sourceNodeId)) as SceneNode | null;
+                if (linkedSource) {
+                  exportNode = linkedSource;
+                  studioMeta.sourceNodeWidth = (linkedSource as any).width;
+                  studioMeta.sourceNodeHeight = (linkedSource as any).height;
+                  studioMeta.sourceNodeName = linkedSource.name;
+                }
+              }
+            } catch {}
+          }
+        }
+
+        const maxDim = Math.max(exportNode.width || 1, exportNode.height || 1);
+        const scale = Math.min(2.0, Math.max(0.4, 1024 / maxDim));
+        const bytes = await exportNode.exportAsync({
           format: "PNG",
           constraint: { type: "SCALE", value: scale },
         });
@@ -373,6 +400,7 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
         requestId,
         selection: nodes,
         previewDataUrl,
+        studioMeta,
         availableFrames: allFrames.map((f) => ({
           id: f.id,
           name: f.name,
@@ -2999,6 +3027,7 @@ async function handleCreate3DMockup(payload: any = {}): Promise<void> {
       elevation: payload.elevation,
       shadowDepth: payload.shadowDepth,
       showGlare: payload.showGlare,
+      background: payload.background,
     });
 
     if (result.success) {
@@ -3032,6 +3061,63 @@ async function handleCreate3DMockup(payload: any = {}): Promise<void> {
         success: false,
         deviceType: payload.deviceType,
         error: err.message || "Failed to generate 3D mockup",
+      },
+    });
+  }
+}
+
+async function handleCreateStudio3DMockup(payload: any = {}): Promise<void> {
+  try {
+    figma.notify("🎬 Placing 3D Studio Mockup on canvas...", { timeout: 2000 });
+    const result = await placeStudio3DMockup({
+      imageBytes: payload.imageBytes || [],
+      deviceType: payload.deviceType,
+      sourceNodeId: payload.sourceNodeId,
+      width: payload.width,
+      height: payload.height,
+      existingMockupId: payload.existingMockupId,
+      studioSettings: payload.studioSettings,
+    });
+
+    if (result.success) {
+      figma.notify(
+        payload.existingMockupId
+          ? `🔄 Synced ${payload.deviceType?.toUpperCase() || "Device"} Studio Mockup!`
+          : `✅ 3D ${payload.deviceType?.toUpperCase() || "Device"} Studio Mockup created!`,
+        { timeout: 3000 }
+      );
+    } else {
+      figma.notify(`❌ Failed to place 3D Studio Mockup: ${result.error || "Unknown error"}`, {
+        error: true,
+        timeout: 4000,
+      });
+    }
+
+    figma.ui.postMessage({
+      type: "CREATE_3D_MOCKUP_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: result.success,
+        deviceType: result.deviceType,
+        mockupNodeId: result.mockupNodeId,
+        mockupNodeName: result.mockupNodeName,
+        componentId: result.componentId,
+        componentName: result.componentName,
+        width: result.width,
+        height: result.height,
+        details: result.details,
+        error: result.error,
+      },
+    });
+  } catch (err: any) {
+    console.error("[Controller] Failed to place studio 3D mockup:", err);
+    figma.ui.postMessage({
+      type: "CREATE_3D_MOCKUP_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        success: false,
+        deviceType: payload.deviceType,
+        error: err.message || "Failed to place 3D Studio Mockup",
       },
     });
   }
