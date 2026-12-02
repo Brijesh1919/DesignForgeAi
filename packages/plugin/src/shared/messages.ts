@@ -236,6 +236,7 @@ export type UIToPluginMessage =
         requestId?: string;
         nodeId?: string;
         deviceType: "iphone" | "macbook" | "ipad";
+        deviceFinish?: "dark-titanium" | "natural-titanium" | "silver" | "midnight-blue" | "gold";
         pitch: number;
         yaw: number;
         elevation: number;

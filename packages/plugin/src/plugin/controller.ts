@@ -3062,6 +3062,7 @@ async function handleCreate3DMockup(payload: any = {}): Promise<void> {
     const result = await generateDeviceMockup({
       nodeId: payload.nodeId,
       deviceType: payload.deviceType,
+      deviceFinish: payload.deviceFinish,
       pitch: payload.pitch,
       yaw: payload.yaw,
       elevation: payload.elevation,

@@ -23,9 +23,76 @@ export interface MockupBackgroundConfig {
   imageDataUrl?: string | null;
 }
 
+export type VectorDeviceFinish = "dark-titanium" | "natural-titanium" | "silver" | "midnight-blue" | "gold";
+
+interface VectorFinishPalette {
+  top: RGB;
+  mid: RGB;
+  bot: RGB;
+  rim: RGB;
+  button: RGB;
+  deckTop: RGB;
+  deckBot: RGB;
+  textChin: RGB;
+}
+
+const VECTOR_FINISH_PALETTES: Record<VectorDeviceFinish, VectorFinishPalette> = {
+  "dark-titanium": {
+    top: { r: 0.2, g: 0.22, b: 0.26 },
+    mid: { r: 0.11, g: 0.12, b: 0.15 },
+    bot: { r: 0.06, g: 0.07, b: 0.09 },
+    rim: { r: 0.44, g: 0.48, b: 0.56 },
+    button: { r: 0.28, g: 0.31, b: 0.37 },
+    deckTop: { r: 0.22, g: 0.24, b: 0.28 },
+    deckBot: { r: 0.12, g: 0.13, b: 0.16 },
+    textChin: { r: 0.42, g: 0.46, b: 0.52 },
+  },
+  "natural-titanium": {
+    top: { r: 0.68, g: 0.65, b: 0.61 },
+    mid: { r: 0.53, g: 0.5, b: 0.47 },
+    bot: { r: 0.4, g: 0.38, b: 0.35 },
+    rim: { r: 0.86, g: 0.84, b: 0.8 },
+    button: { r: 0.72, g: 0.69, b: 0.65 },
+    deckTop: { r: 0.66, g: 0.63, b: 0.6 },
+    deckBot: { r: 0.48, g: 0.46, b: 0.43 },
+    textChin: { r: 0.52, g: 0.5, b: 0.47 },
+  },
+  silver: {
+    top: { r: 0.9, g: 0.92, b: 0.95 },
+    mid: { r: 0.78, g: 0.8, b: 0.84 },
+    bot: { r: 0.65, g: 0.68, b: 0.73 },
+    rim: { r: 0.98, g: 0.99, b: 1 },
+    button: { r: 0.88, g: 0.9, b: 0.93 },
+    deckTop: { r: 0.87, g: 0.89, b: 0.92 },
+    deckBot: { r: 0.72, g: 0.75, b: 0.79 },
+    textChin: { r: 0.55, g: 0.58, b: 0.64 },
+  },
+  "midnight-blue": {
+    top: { r: 0.19, g: 0.24, b: 0.35 },
+    mid: { r: 0.11, g: 0.14, b: 0.22 },
+    bot: { r: 0.06, g: 0.08, b: 0.13 },
+    rim: { r: 0.42, g: 0.5, b: 0.68 },
+    button: { r: 0.26, g: 0.32, b: 0.46 },
+    deckTop: { r: 0.18, g: 0.22, b: 0.32 },
+    deckBot: { r: 0.1, g: 0.13, b: 0.2 },
+    textChin: { r: 0.44, g: 0.5, b: 0.62 },
+  },
+  gold: {
+    top: { r: 0.84, g: 0.74, b: 0.59 },
+    mid: { r: 0.72, g: 0.61, b: 0.46 },
+    bot: { r: 0.56, g: 0.46, b: 0.34 },
+    rim: { r: 0.96, g: 0.88, b: 0.76 },
+    button: { r: 0.86, g: 0.77, b: 0.62 },
+    deckTop: { r: 0.82, g: 0.72, b: 0.57 },
+    deckBot: { r: 0.64, g: 0.54, b: 0.41 },
+    textChin: { r: 0.56, g: 0.48, b: 0.38 },
+  },
+};
+
 export interface Mockup3DOptions {
   nodeId?: string;
   deviceType: "iphone" | "macbook" | "ipad";
+  deviceFinish?: VectorDeviceFinish;
   pitch: number; // degrees: -30 to 30
   yaw: number; // degrees: -45 to 45
   elevation: number; // px: 0 to 60
@@ -66,6 +133,7 @@ export async function generateDeviceMockup(
 
   try {
     const deviceType = options.deviceType || "iphone";
+    const finishPalette = VECTOR_FINISH_PALETTES[options.deviceFinish || "dark-titanium"] || VECTOR_FINISH_PALETTES["dark-titanium"];
     const pitch = Math.max(-30, Math.min(30, options.pitch ?? -10));
     const yaw = Math.max(-45, Math.min(45, options.yaw ?? -18));
     const elevation = Math.max(0, Math.min(60, options.elevation ?? 24));
@@ -105,70 +173,24 @@ export async function generateDeviceMockup(
       details
     );
 
-    // 3. Determine exact 1:1 adaptive device screen dimensions & proportional chassis scale
+    // 3. Canonical fixed hardware dimensions per device (device size never shifts across frames)
     let mockupGroup: FrameNode;
-    const srcW = screenComponent.width || 1;
-    const srcH = screenComponent.height || 1;
-    const srcAspect = srcW / srcH;
-
     let screenWidth = 393;
     let screenHeight = 852;
-    let hwScale = 1;
+    const hwScale = 1;
 
     if (deviceType === "iphone") {
-      if (srcAspect >= 0.35 && srcAspect <= 0.75) {
-        if (srcW >= 260 && srcW <= 650) {
-          // Exact 1:1 pixel match — zero instance rescaling needed
-          screenWidth = srcW;
-          screenHeight = srcH;
-        } else {
-          screenWidth = 393;
-          screenHeight = Math.round(393 / srcAspect);
-        }
-      } else {
-        screenWidth = 393;
-        screenHeight = 852;
-      }
-      hwScale = screenWidth / 393;
-      mockupGroup = await buildIPhoneMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
+      screenWidth = 393;
+      screenHeight = 852;
+      mockupGroup = await buildIPhoneMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare, finishPalette);
     } else if (deviceType === "macbook") {
-      if (srcAspect >= 1.1 && srcAspect <= 2.2) {
-        if (srcW >= 780 && srcW <= 2400) {
-          // Exact 1:1 pixel match — zero instance rescaling needed
-          screenWidth = srcW;
-          screenHeight = srcH;
-        } else {
-          screenWidth = 1040;
-          screenHeight = Math.round(1040 / srcAspect);
-        }
-      } else if (srcW >= 780 && srcW <= 2400 && srcAspect >= 0.55 && srcAspect < 1.1) {
-        // Tall desktop page: keep 1:1 width and clip cleanly to laptop display height from top
-        screenWidth = srcW;
-        screenHeight = Math.round(srcW / 1.45);
-      } else {
-        screenWidth = 1040;
-        screenHeight = 650;
-      }
-      hwScale = screenWidth / 1040;
-      mockupGroup = await buildMacBookMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
+      screenWidth = 1040;
+      screenHeight = 672;
+      mockupGroup = await buildMacBookMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare, finishPalette);
     } else {
-      // iPad
-      const isLandscape = srcAspect > 1.0;
-      const refW = isLandscape ? 1100 : 820;
-      if (srcAspect >= 0.5 && srcAspect <= 1.8) {
-        if (srcW >= 580 && srcW <= 1650) {
-          screenWidth = srcW;
-          screenHeight = srcH;
-        } else {
-          screenWidth = refW;
-          screenHeight = Math.round(refW / srcAspect);
-        }
-      } else {
-        screenWidth = refW;
-        screenHeight = isLandscape ? 780 : 1180;
-      }
-      hwScale = screenWidth / refW;
-      mockupGroup = await buildIPadMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare);
+      screenWidth = 820;
+      screenHeight = 1094;
+      mockupGroup = await buildIPadMockup(screenComponent, screenWidth, screenHeight, hwScale, showGlare, finishPalette);
     }
 
     // 4. Create Ambient Contact Drop Shadow System
@@ -266,6 +288,99 @@ export async function generateDeviceMockup(
   }
 }
 
+// ─── Realistic Vector Hardware Builders ──────────────────────
+
+function addMetallicButton(
+  parent: FrameNode,
+  name: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  palette: VectorFinishPalette,
+  cornerR: number
+) {
+  const btn = figma.createRectangle();
+  btn.name = name;
+  btn.resize(w, h);
+  btn.x = x;
+  btn.y = y;
+  btn.cornerRadius = Math.max(cornerR, Math.min(w, h));
+  const isHorizontal = w > h;
+  btn.fills = [
+    {
+      type: "GRADIENT_LINEAR",
+      gradientTransform: isHorizontal
+        ? [
+            [1, 0, 0],
+            [0, 1, 0],
+          ]
+        : [
+            [0, 1, 0],
+            [-1, 0, 0],
+          ],
+      gradientStops: [
+        { position: 0, color: { ...palette.rim, a: 1 } },
+        { position: 0.45, color: { ...palette.button, a: 1 } },
+        { position: 1, color: { ...palette.bot, a: 1 } },
+      ],
+    },
+  ];
+  btn.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.62 }];
+  btn.strokeWeight = 0.75;
+  parent.appendChild(btn);
+}
+
+/** Flush rounded USB-C port & speaker perforations cleanly inset inside bottom rail (never protruding) */
+function addFlushBottomPortAndSpeakers(
+  shell: FrameNode,
+  chassisW: number,
+  chassisH: number,
+  railThickness: number,
+  hwScale: number,
+  palette: VectorFinishPalette,
+  leftCount: number,
+  rightCount: number
+) {
+  const barY = chassisH - Math.max(2.5, Math.round(railThickness * 0.65));
+  const usbW = Math.round(22 * hwScale);
+  const usbH = Math.max(2.5, Math.round(3 * hwScale));
+
+  const usb = figma.createRectangle();
+  usb.name = "USB-C Charging Port";
+  usb.resize(usbW, usbH);
+  usb.x = Math.round((chassisW - usbW) / 2);
+  usb.y = Math.round(barY - usbH / 2);
+  usb.cornerRadius = usbH;
+  usb.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.05, b: 0.07 } }];
+  usb.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.55 }];
+  usb.strokeWeight = 0.65;
+  shell.appendChild(usb);
+
+  const holeSz = Math.max(1.8, Math.round(2.2 * hwScale));
+  const gap = Math.round(4.5 * hwScale);
+  const startOff = Math.round(24 * hwScale);
+
+  for (let i = 0; i < leftCount; i++) {
+    const dot = figma.createEllipse();
+    dot.name = "Speaker Hole L";
+    dot.resize(holeSz, holeSz);
+    dot.x = Math.round(chassisW / 2 - startOff - i * gap - holeSz);
+    dot.y = Math.round(barY - holeSz / 2);
+    dot.fills = [{ type: "SOLID", color: { r: 0.05, g: 0.06, b: 0.08 }, opacity: 0.75 }];
+    shell.appendChild(dot);
+  }
+  for (let i = 0; i < rightCount; i++) {
+    const dot = figma.createEllipse();
+    dot.name = "Speaker Hole R";
+    dot.resize(holeSz, holeSz);
+    dot.x = Math.round(chassisW / 2 + startOff + i * gap);
+    dot.y = Math.round(barY - holeSz / 2);
+    dot.fills = [{ type: "SOLID", color: { r: 0.05, g: 0.06, b: 0.08 }, opacity: 0.75 }];
+    shell.appendChild(dot);
+  }
+}
+
 // ─── iPhone Mockup Builder ───────────────────────────────────
 
 async function buildIPhoneMockup(
@@ -273,128 +388,337 @@ async function buildIPhoneMockup(
   screenWidth: number,
   screenHeight: number,
   hwScale: number,
-  showGlare: boolean
+  showGlare: boolean,
+  palette: VectorFinishPalette
 ): Promise<FrameNode> {
-  const bezel = Math.max(10, Math.round(14 * hwScale));
-  const chassisW = screenWidth + bezel * 2;
-  const chassisH = screenHeight + bezel * 2;
-  const cornerR = Math.round(52 * hwScale);
-  const screenCornerR = Math.round(44 * hwScale);
+  const metalRail = Math.max(4, Math.round(5.5 * hwScale));
+  const glassBezel = Math.max(8, Math.round(10.5 * hwScale));
+  const totalBezel = metalRail + glassBezel;
+  const chassisW = screenWidth + totalBezel * 2;
+  const chassisH = screenHeight + totalBezel * 2;
+  const cornerR = Math.round(56 * hwScale);
+  const glassCornerR = Math.round(50 * hwScale);
+  const screenCornerR = Math.round(42 * hwScale);
 
   const device = figma.createFrame();
   device.name = "iPhone 16 Pro Chassis";
   device.resize(chassisW, chassisH);
   device.cornerRadius = cornerR;
-  device.clipsContent = true;
+  device.clipsContent = false;
+  device.fills = [];
 
-  // Titanium unibody dark metal styling
-  device.fills = [
+  // 1. Protruding Titanium Side Hardware Buttons (behind frame edge cleanly)
+  const btnW = Math.max(3, Math.round(4.5 * hwScale));
+  addMetallicButton(device, "Action Button", -btnW + 1, Math.round(chassisH * 0.165), btnW, Math.round(30 * hwScale), palette, btnW);
+  addMetallicButton(device, "Volume Up", -btnW + 1, Math.round(chassisH * 0.235), btnW, Math.round(56 * hwScale), palette, btnW);
+  addMetallicButton(device, "Volume Down", -btnW + 1, Math.round(chassisH * 0.32), btnW, Math.round(56 * hwScale), palette, btnW);
+  addMetallicButton(device, "Power Button", chassisW - 1, Math.round(chassisH * 0.25), btnW, Math.round(78 * hwScale), palette, btnW);
+
+  // Camera Control recessed button strip on lower right
+  const camCtrl = figma.createRectangle();
+  camCtrl.name = "Camera Control Button";
+  camCtrl.resize(Math.max(2, Math.round(3 * hwScale)), Math.round(52 * hwScale));
+  camCtrl.x = chassisW - Math.max(1.5, Math.round(2 * hwScale));
+  camCtrl.y = Math.round(chassisH * 0.57);
+  camCtrl.cornerRadius = btnW;
+  camCtrl.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.12 } }];
+  camCtrl.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.45 }];
+  camCtrl.strokeWeight = 0.75;
+  device.appendChild(camCtrl);
+
+  // 2. Machined Grade 5 Titanium Housing Shell
+  const shell = figma.createFrame();
+  shell.name = "Titanium Unibody Frame";
+  shell.resize(chassisW, chassisH);
+  shell.cornerRadius = cornerR;
+  shell.clipsContent = true;
+  shell.fills = [
     {
       type: "GRADIENT_LINEAR",
       gradientTransform: [
-        [0.7, 0.7, 0],
-        [-0.7, 0.7, 0],
+        [0.75, 0.65, 0],
+        [-0.65, 0.75, 0],
       ],
       gradientStops: [
-        { position: 0, color: { r: 0.18, g: 0.2, b: 0.24, a: 1 } },
-        { position: 0.5, color: { r: 0.1, g: 0.11, b: 0.14, a: 1 } },
-        { position: 1, color: { r: 0.06, g: 0.07, b: 0.09, a: 1 } },
+        { position: 0, color: { ...palette.top, a: 1 } },
+        { position: 0.48, color: { ...palette.mid, a: 1 } },
+        { position: 1, color: { ...palette.bot, a: 1 } },
       ],
     },
   ];
+  shell.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.72 }];
+  shell.strokeWeight = Math.max(1.5, Math.round(2 * hwScale * 10) / 10);
+  shell.strokeAlign = "INSIDE";
 
-  // Metallic perimeter stroke
-  device.strokes = [
-    {
-      type: "SOLID",
-      color: { r: 0.38, g: 0.42, b: 0.48 },
-      opacity: 0.65,
-    },
-  ];
-  device.strokeWeight = Math.max(1.5, Math.round(2 * hwScale * 10) / 10);
-  device.strokeAlign = "INSIDE";
+  // Antenna bands inset subtly into rail
+  const antH = Math.max(3, Math.round(4 * hwScale));
+  for (const ay of [Math.round(chassisH * 0.11), Math.round(chassisH * 0.89)]) {
+    const antL = figma.createRectangle();
+    antL.name = "Antenna Band Left";
+    antL.resize(metalRail, antH);
+    antL.x = 0;
+    antL.y = ay;
+    antL.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.11 }, opacity: 0.45 }];
+    shell.appendChild(antL);
 
-  // Screen Container
+    const antR = figma.createRectangle();
+    antR.name = "Antenna Band Right";
+    antR.resize(metalRail, antH);
+    antR.x = chassisW - metalRail;
+    antR.y = ay;
+    antR.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.11 }, opacity: 0.45 }];
+    shell.appendChild(antR);
+  }
+
+  // 3. Front Ceramic Shield Black Glass Surround
+  const glassW = chassisW - metalRail * 2;
+  const glassH = chassisH - metalRail * 2;
+  const frontGlass = figma.createFrame();
+  frontGlass.name = "Ceramic Shield Glass Bezel";
+  frontGlass.resize(glassW, glassH);
+  frontGlass.x = metalRail;
+  frontGlass.y = metalRail;
+  frontGlass.cornerRadius = glassCornerR;
+  frontGlass.clipsContent = true;
+  frontGlass.fills = [{ type: "SOLID", color: { r: 0.02, g: 0.024, b: 0.032 } }];
+  frontGlass.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.25 }];
+  frontGlass.strokeWeight = 1;
+
+  // Flush Earpiece Speaker Grille Micro-Slit at top glass rim
+  const spkW = Math.round(54 * hwScale);
+  const spkH = Math.max(3, Math.round(3.5 * hwScale));
+  const speakerSlit = figma.createRectangle();
+  speakerSlit.name = "Earpiece Speaker";
+  speakerSlit.resize(spkW, spkH);
+  speakerSlit.x = Math.round((glassW - spkW) / 2);
+  speakerSlit.y = Math.round(3 * hwScale);
+  speakerSlit.cornerRadius = Math.round(2 * hwScale);
+  speakerSlit.fills = [{ type: "SOLID", color: { r: 0.1, g: 0.11, b: 0.14 } }];
+  frontGlass.appendChild(speakerSlit);
+
+  // 4. Live UI OLED Display Area
   const screen = figma.createFrame();
-  screen.name = "Screen Area";
+  screen.name = "Super Retina OLED Screen";
   screen.resize(screenWidth, screenHeight);
-  screen.x = bezel;
-  screen.y = bezel;
+  screen.x = glassBezel;
+  screen.y = glassBezel;
   screen.cornerRadius = screenCornerR;
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
-  // Embed live Component Instance into screen
   embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
 
-  // Dynamic Island
-  const islandW = Math.round(126 * hwScale);
-  const islandH = Math.round(36 * hwScale);
+  // 5. Realistic Dynamic Island + Multi-Ring Coated Selfie Lens
+  const islandW = Math.round(120 * hwScale);
+  const islandH = Math.round(34 * hwScale);
   const dynamicIsland = figma.createFrame();
   dynamicIsland.name = "Dynamic Island";
   dynamicIsland.resize(islandW, islandH);
-  dynamicIsland.cornerRadius = Math.round(18 * hwScale);
+  dynamicIsland.cornerRadius = Math.round(17 * hwScale);
   dynamicIsland.x = Math.round((screenWidth - islandW) / 2);
-  dynamicIsland.y = Math.round(12 * hwScale);
-  dynamicIsland.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
+  dynamicIsland.y = Math.round(11 * hwScale);
+  dynamicIsland.fills = [{ type: "SOLID", color: { r: 0.01, g: 0.01, b: 0.015 } }];
+  dynamicIsland.strokes = [{ type: "SOLID", color: { r: 0.16, g: 0.18, b: 0.22 }, opacity: 0.35 }];
+  dynamicIsland.strokeWeight = 0.75;
 
-  // Camera lens dot
-  const lensSize = Math.round(12 * hwScale);
+  // FaceID IR emitter dark recess
+  const irSize = Math.round(10 * hwScale);
+  const irDot = figma.createEllipse();
+  irDot.name = "FaceID Sensor";
+  irDot.resize(irSize, irSize);
+  irDot.x = Math.round(14 * hwScale);
+  irDot.y = Math.round((islandH - irSize) / 2);
+  irDot.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.05, b: 0.08 } }];
+  dynamicIsland.appendChild(irDot);
+
+  // Outer camera ring + deep sapphire lens + specular glint
+  const ringSize = Math.round(15 * hwScale);
+  const camRing = figma.createEllipse();
+  camRing.name = "Camera Outer Ring";
+  camRing.resize(ringSize, ringSize);
+  camRing.x = Math.round(islandW - ringSize - 10 * hwScale);
+  camRing.y = Math.round((islandH - ringSize) / 2);
+  camRing.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.08, b: 0.13 } }];
+  camRing.strokes = [{ type: "SOLID", color: { r: 0.2, g: 0.28, b: 0.42 }, opacity: 0.6 }];
+  camRing.strokeWeight = 1;
+  dynamicIsland.appendChild(camRing);
+
+  const lensSize = Math.round(9 * hwScale);
   const lens = figma.createEllipse();
-  lens.name = "Camera Lens";
+  lens.name = "Sapphire Lens";
   lens.resize(lensSize, lensSize);
-  lens.x = Math.round(98 * hwScale);
-  lens.y = Math.round((islandH - lensSize) / 2);
-  lens.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.12, b: 0.22 } }];
-  lens.strokes = [{ type: "SOLID", color: { r: 0.15, g: 0.25, b: 0.4 }, opacity: 0.6 }];
-  lens.strokeWeight = 1;
+  lens.x = camRing.x + Math.round((ringSize - lensSize) / 2);
+  lens.y = camRing.y + Math.round((ringSize - lensSize) / 2);
+  lens.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.19, b: 0.42 } }];
   dynamicIsland.appendChild(lens);
+
+  const glintDot = figma.createEllipse();
+  glintDot.name = "Lens Glint";
+  const glintSz = Math.max(2, Math.round(3 * hwScale));
+  glintDot.resize(glintSz, glintSz);
+  glintDot.x = lens.x + Math.round(2 * hwScale);
+  glintDot.y = lens.y + Math.round(1.5 * hwScale);
+  glintDot.fills = [{ type: "SOLID", color: { r: 0.75, g: 0.88, b: 1 }, opacity: 0.75 }];
+  dynamicIsland.appendChild(glintDot);
 
   screen.appendChild(dynamicIsland);
 
-  // Glare Reflection Overlay
   if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
-    screen.appendChild(glare);
+    screen.appendChild(createGlareSheen(screenWidth, screenHeight, screenCornerR));
   }
 
-  device.appendChild(screen);
+  frontGlass.appendChild(screen);
+  shell.appendChild(frontGlass);
+  addFlushBottomPortAndSpeakers(shell, chassisW, chassisH, metalRail, hwScale, palette, 3, 5);
+  device.appendChild(shell);
   return device;
 }
 
-// ─── MacBook Mockup Builder ──────────────────────────────────
+// ─── MacBook Pro Mockup Builder ──────────────────────────────
 
 async function buildMacBookMockup(
   screenComponent: ComponentNode,
   screenWidth: number,
   screenHeight: number,
   hwScale: number,
-  showGlare: boolean
+  showGlare: boolean,
+  palette: VectorFinishPalette
 ): Promise<FrameNode> {
-  const topBezel = Math.round(20 * hwScale);
-  const sideBezel = Math.round(16 * hwScale);
-  const bottomBezel = Math.round(28 * hwScale);
+  const topBezel = Math.round(16 * hwScale);
+  const sideBezel = Math.round(12 * hwScale);
+  const bottomBezel = Math.round(26 * hwScale);
   const lidW = screenWidth + sideBezel * 2;
   const lidH = screenHeight + topBezel + bottomBezel;
-  const baseH = Math.round(90 * hwScale);
-  const totalH = lidH + baseH;
+  const baseH = Math.round(148 * hwScale);
+  const lipH = Math.max(8, Math.round(11 * hwScale));
+  const totalH = lidH + baseH + lipH - Math.round(6 * hwScale);
   const screenCornerR = Math.round(8 * hwScale);
 
   const device = figma.createFrame();
   device.name = "MacBook Pro Chassis";
   device.resize(lidW, totalH);
   device.clipsContent = false;
-  device.fills = []; // transparent wrapper
+  device.fills = [];
 
-  // 1. Display Lid Frame
+  // 1. Machined Anodized Display Lid
   const lid = figma.createFrame();
   lid.name = "Display Lid";
   lid.resize(lidW, lidH);
   lid.cornerRadius = Math.round(18 * hwScale);
   lid.clipsContent = true;
-
-  // Space gray anodized aluminum
   lid.fills = [
+    {
+      type: "GRADIENT_LINEAR",
+      gradientTransform: [
+        [0.85, 0.5, 0],
+        [-0.5, 0.85, 0],
+      ],
+      gradientStops: [
+        { position: 0, color: { ...palette.top, a: 1 } },
+        { position: 0.55, color: { ...palette.mid, a: 1 } },
+        { position: 1, color: { ...palette.bot, a: 1 } },
+      ],
+    },
+  ];
+  lid.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.7 }];
+  lid.strokeWeight = Math.max(1.5, Math.round(1.8 * hwScale * 10) / 10);
+
+  // Inner Elastomer Gasket & Black Display Glass Surround
+  const gasketPad = Math.max(3, Math.round(4 * hwScale));
+  const bezelGlass = figma.createFrame();
+  bezelGlass.name = "Display Glass Bezel";
+  bezelGlass.resize(lidW - gasketPad * 2, lidH - gasketPad * 2);
+  bezelGlass.x = gasketPad;
+  bezelGlass.y = gasketPad;
+  bezelGlass.cornerRadius = Math.round(14 * hwScale);
+  bezelGlass.clipsContent = true;
+  bezelGlass.fills = [{ type: "SOLID", color: { r: 0.025, g: 0.028, b: 0.036 } }];
+  bezelGlass.strokes = [{ type: "SOLID", color: { r: 0.14, g: 0.16, b: 0.2 }, opacity: 0.55 }];
+  bezelGlass.strokeWeight = 1;
+
+  // Display Screen
+  const screen = figma.createFrame();
+  screen.name = "Liquid Retina XDR Screen";
+  screen.resize(screenWidth, screenHeight);
+  screen.x = sideBezel - gasketPad;
+  screen.y = topBezel - gasketPad;
+  screen.cornerRadius = screenCornerR;
+  screen.clipsContent = true;
+  screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
+
+  embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
+
+  // Webcam Notch + Sapphire FaceTime Lens
+  const notchW = Math.round(126 * hwScale);
+  const notchH = Math.round(22 * hwScale);
+  const notch = figma.createFrame();
+  notch.name = "FaceTime Notch";
+  notch.resize(notchW, notchH);
+  notch.cornerRadius = Math.round(6 * hwScale);
+  notch.x = Math.round((screenWidth - notchW) / 2);
+  notch.y = -Math.round(4 * hwScale);
+  notch.fills = [{ type: "SOLID", color: { r: 0.015, g: 0.018, b: 0.024 } }];
+
+  const camSize = Math.round(9 * hwScale);
+  const camDot = figma.createEllipse();
+  camDot.name = "FaceTime HD Lens";
+  camDot.resize(camSize, camSize);
+  camDot.x = Math.round((notchW - camSize) / 2);
+  camDot.y = Math.round((notchH - camSize) / 2 + 2 * hwScale);
+  camDot.fills = [{ type: "SOLID", color: { r: 0.09, g: 0.2, b: 0.42 } }];
+  camDot.strokes = [{ type: "SOLID", color: { r: 0.25, g: 0.35, b: 0.5 }, opacity: 0.5 }];
+  camDot.strokeWeight = 0.75;
+  notch.appendChild(camDot);
+  screen.appendChild(notch);
+
+  if (showGlare) {
+    screen.appendChild(createGlareSheen(screenWidth, screenHeight, screenCornerR));
+  }
+
+  bezelGlass.appendChild(screen);
+
+  // Subtle debossed MacBook Pro branding on bottom glass chin
+  try {
+    const font = await loadFont("Inter", "Medium");
+    const logoText = figma.createText();
+    logoText.fontName = font;
+    logoText.characters = "MacBook Pro";
+    logoText.fontSize = Math.max(8, Math.round(9.5 * hwScale));
+    logoText.fills = [{ type: "SOLID", color: palette.textChin, opacity: 0.75 }];
+    logoText.x = Math.round((bezelGlass.width - logoText.width) / 2);
+    logoText.y = bezelGlass.height - Math.round(15 * hwScale);
+    bezelGlass.appendChild(logoText);
+  } catch { }
+
+  lid.appendChild(bezelGlass);
+  device.appendChild(lid);
+
+  // 2. Full Realistic Machined Unibody Keyboard Deck
+  const deckExtra = Math.round(46 * hwScale);
+  const deckW = lidW + deckExtra;
+  const deckX = -Math.round(deckExtra / 2);
+  const deckY = lidH - Math.round(6 * hwScale);
+
+  // Black Anodized Hinge Clutch Bar
+  const hingeW = Math.round(lidW * 0.76);
+  const hingeH = Math.max(6, Math.round(9 * hwScale));
+  const hingeBar = figma.createRectangle();
+  hingeBar.name = "Display Hinge Clutch";
+  hingeBar.resize(hingeW, hingeH);
+  hingeBar.x = Math.round((lidW - hingeW) / 2);
+  hingeBar.y = deckY - Math.round(2 * hwScale);
+  hingeBar.cornerRadius = Math.round(3 * hwScale);
+  hingeBar.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.045, b: 0.06 } }];
+  device.appendChild(hingeBar);
+
+  // Front Aluminum Side Edge Lip + Dark Rubber Feet
+  const baseLip = figma.createFrame();
+  baseLip.name = "Unibody Edge Lip";
+  baseLip.resize(deckW, lipH + Math.round(8 * hwScale));
+  baseLip.x = deckX;
+  baseLip.y = deckY + baseH - Math.round(8 * hwScale);
+  baseLip.cornerRadius = Math.round(10 * hwScale);
+  baseLip.fills = [
     {
       type: "GRADIENT_LINEAR",
       gradientTransform: [
@@ -402,84 +726,36 @@ async function buildMacBookMockup(
         [0, 1, 0],
       ],
       gradientStops: [
-        { position: 0, color: { r: 0.15, g: 0.16, b: 0.18, a: 1 } },
-        { position: 1, color: { r: 0.08, g: 0.09, b: 0.11, a: 1 } },
+        { position: 0, color: { ...palette.bot, a: 1 } },
+        { position: 0.2, color: { ...palette.mid, a: 1 } },
+        { position: 0.8, color: { ...palette.mid, a: 1 } },
+        { position: 1, color: { ...palette.bot, a: 1 } },
       ],
     },
   ];
+  baseLip.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.45 }];
+  baseLip.strokeWeight = 1;
+  device.appendChild(baseLip);
 
-  lid.strokes = [
-    {
-      type: "SOLID",
-      color: { r: 0.35, g: 0.38, b: 0.44 },
-      opacity: 0.5,
-    },
-  ];
-  lid.strokeWeight = Math.max(1.5, Math.round(1.5 * hwScale * 10) / 10);
-
-  // Display Screen
-  const screen = figma.createFrame();
-  screen.name = "Display Screen";
-  screen.resize(screenWidth, screenHeight);
-  screen.x = sideBezel;
-  screen.y = topBezel;
-  screen.cornerRadius = screenCornerR;
-  screen.clipsContent = true;
-  screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
-
-  embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
-
-  // Webcam Notch
-  const notchW = Math.round(140 * hwScale);
-  const notchH = Math.round(24 * hwScale);
-  const notch = figma.createFrame();
-  notch.name = "Webcam Notch";
-  notch.resize(notchW, notchH);
-  notch.cornerRadius = Math.round(6 * hwScale);
-  notch.x = Math.round((screenWidth - notchW) / 2);
-  notch.y = 0;
-  notch.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
-
-  const camSize = Math.round(8 * hwScale);
-  const camDot = figma.createEllipse();
-  camDot.resize(camSize, camSize);
-  camDot.x = Math.round((notchW - camSize) / 2);
-  camDot.y = Math.round((notchH - camSize) / 2);
-  camDot.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.14, b: 0.25 } }];
-  notch.appendChild(camDot);
-  screen.appendChild(notch);
-
-  if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
-    screen.appendChild(glare);
+  for (const fx of [deckX + Math.round(deckW * 0.08), deckX + Math.round(deckW * 0.85)]) {
+    const foot = figma.createRectangle();
+    foot.name = "Rubber Foot Pad";
+    foot.resize(Math.round(34 * hwScale), Math.max(3, Math.round(4 * hwScale)));
+    foot.x = fx;
+    foot.y = baseLip.y + baseLip.height - Math.max(2, Math.round(2 * hwScale));
+    foot.cornerRadius = 2;
+    foot.fills = [{ type: "SOLID", color: { r: 0.05, g: 0.05, b: 0.07 } }];
+    device.appendChild(foot);
   }
 
-  lid.appendChild(screen);
-
-  // Debossed MacBook Pro branding on chin
-  try {
-    const font = await loadFont("Inter", "Regular");
-    const logoText = figma.createText();
-    logoText.fontName = font;
-    logoText.characters = "MacBook Pro";
-    logoText.fontSize = Math.max(8, Math.round(9 * hwScale));
-    logoText.fills = [{ type: "SOLID", color: { r: 0.32, g: 0.35, b: 0.4 } }];
-    logoText.x = Math.round((lidW - logoText.width) / 2);
-    logoText.y = lidH - Math.round(18 * hwScale);
-    lid.appendChild(logoText);
-  } catch { }
-
-  device.appendChild(lid);
-
-  // 2. Keyboard Base Deck Frame
+  // Top Deck Surface Frame
   const baseDeck = figma.createFrame();
-  baseDeck.name = "Base Deck";
-  const deckExtra = Math.round(36 * hwScale);
-  const deckW = lidW + deckExtra;
+  baseDeck.name = "Unibody Keyboard Deck";
   baseDeck.resize(deckW, baseH);
-  baseDeck.x = -Math.round(deckExtra / 2);
-  baseDeck.y = lidH - Math.round(8 * hwScale);
-  baseDeck.cornerRadius = Math.round(10 * hwScale);
+  baseDeck.x = deckX;
+  baseDeck.y = deckY;
+  baseDeck.cornerRadius = Math.round(12 * hwScale);
+  baseDeck.clipsContent = true;
   baseDeck.fills = [
     {
       type: "GRADIENT_LINEAR",
@@ -488,75 +764,187 @@ async function buildMacBookMockup(
         [-1, 0, 0],
       ],
       gradientStops: [
-        { position: 0, color: { r: 0.18, g: 0.19, b: 0.22, a: 1 } },
-        { position: 1, color: { r: 0.12, g: 0.13, b: 0.15, a: 1 } },
+        { position: 0, color: { ...palette.deckTop, a: 1 } },
+        { position: 1, color: { ...palette.deckBot, a: 1 } },
       ],
     },
   ];
+  baseDeck.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.65 }];
+  baseDeck.strokeWeight = 1.25;
 
-  baseDeck.strokes = [
-    {
-      type: "SOLID",
-      color: { r: 0.35, g: 0.38, b: 0.42 },
-      opacity: 0.4,
-    },
-  ];
-  baseDeck.strokeWeight = 1;
+  // Recessed Black Anodized Keyboard Well
+  const kbW = Math.round(deckW * 0.68);
+  const kbH = Math.round(baseH * 0.56);
+  const kbX = Math.round((deckW - kbW) / 2);
+  const kbY = Math.round(12 * hwScale);
 
-  // Trackpad indentation
-  const tpW = Math.round(220 * hwScale);
-  const tpH = Math.round(54 * hwScale);
+  const kbWell = figma.createFrame();
+  kbWell.name = "Keyboard Well";
+  kbWell.resize(kbW, kbH);
+  kbWell.x = kbX;
+  kbWell.y = kbY;
+  kbWell.cornerRadius = Math.round(6 * hwScale);
+  kbWell.clipsContent = true;
+  kbWell.fills = [{ type: "SOLID", color: { r: 0.055, g: 0.06, b: 0.075 } }];
+  kbWell.strokes = [{ type: "SOLID", color: palette.bot, opacity: 0.85 }];
+  kbWell.strokeWeight = 1;
+
+  // 6 Rows × 14 Cols Sculpted Chiclet Keycaps + Full Spacebar
+  const kbRows = 6;
+  const kbCols = 14;
+  const padX = Math.round(5 * hwScale);
+  const padY = Math.round(4 * hwScale);
+  const gapX = Math.max(2, Math.round(3 * hwScale));
+  const gapY = Math.max(1.5, Math.round(2.5 * hwScale));
+  const cellW = (kbW - padX * 2 - gapX * (kbCols - 1)) / kbCols;
+  const cellH = (kbH - padY * 2 - gapY * (kbRows - 1)) / kbRows;
+
+  for (let r = 0; r < kbRows; r++) {
+    const rowH = r === 0 ? Math.max(4, Math.round(cellH * 0.72)) : cellH;
+    const rowY = padY + r * (cellH + gapY);
+    for (let c = 0; c < kbCols; c++) {
+      if (r === kbRows - 1 && c >= 4 && c <= 8) {
+        if (c === 6) {
+          const spKey = figma.createRectangle();
+          spKey.name = "Spacebar Key";
+          spKey.resize(cellW * 5 + gapX * 4, rowH);
+          spKey.x = padX + 4 * (cellW + gapX);
+          spKey.y = rowY;
+          spKey.cornerRadius = Math.max(1.5, Math.round(2 * hwScale));
+          spKey.fills = [{ type: "SOLID", color: { r: 0.1, g: 0.11, b: 0.135 } }];
+          spKey.strokes = [{ type: "SOLID", color: { r: 0.24, g: 0.26, b: 0.31 }, opacity: 0.4 }];
+          spKey.strokeWeight = 0.5;
+          kbWell.appendChild(spKey);
+        }
+        continue;
+      }
+      const key = figma.createRectangle();
+      key.name = "Keycap";
+      key.resize(cellW, rowH);
+      key.x = padX + c * (cellW + gapX);
+      key.y = rowY;
+      key.cornerRadius = Math.max(1.5, Math.round(2 * hwScale));
+      key.fills = [{ type: "SOLID", color: { r: 0.1, g: 0.11, b: 0.135 } }];
+      key.strokes = [{ type: "SOLID", color: { r: 0.24, g: 0.26, b: 0.31 }, opacity: 0.4 }];
+      key.strokeWeight = 0.5;
+      kbWell.appendChild(key);
+    }
+  }
+  baseDeck.appendChild(kbWell);
+
+  // Left & Right Laser-Drilled Stereo Speaker Grilles subtly integrated into aluminum deck
+  const spkW = Math.round(deckW * 0.085);
+  const spkGap = Math.max(8, Math.round(12 * hwScale));
+  for (const spkX of [kbX - spkW - spkGap, kbX + kbW + spkGap]) {
+    const grille = figma.createFrame();
+    grille.name = "Stereo Speaker Grille";
+    grille.resize(spkW, kbH);
+    grille.x = spkX;
+    grille.y = kbY;
+    grille.cornerRadius = Math.round(4 * hwScale);
+    grille.clipsContent = true;
+    grille.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.05, b: 0.07 }, opacity: 0.14 }];
+    grille.strokes = [{ type: "SOLID", color: palette.bot, opacity: 0.16 }];
+    grille.strokeWeight = 0.5;
+
+    // Subtle micro-perforation dot lines matching unibody tone
+    const dotSize = Math.max(1.2, Math.round(1.5 * hwScale));
+    const colStep = Math.max(4, Math.round(5 * hwScale));
+    const rowStep = Math.max(4, Math.round(5 * hwScale));
+    const gCols = Math.floor((spkW - 8) / colStep);
+    const gRows = Math.floor((kbH - 8) / rowStep);
+    for (let gr = 0; gr < gRows; gr++) {
+      for (let gc = 0; gc < gCols; gc++) {
+        const dot = figma.createEllipse();
+        dot.name = "Perforation";
+        dot.resize(dotSize, dotSize);
+        dot.x = 4 + gc * colStep + (gr % 2 === 0 ? 1.5 : 0);
+        dot.y = 4 + gr * rowStep;
+        dot.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.05, b: 0.07 }, opacity: 0.24 }];
+        grille.appendChild(dot);
+      }
+    }
+    baseDeck.appendChild(grille);
+  }
+
+  // Recessed Force Touch Glass Trackpad
+  const tpW = Math.round(deckW * 0.34);
+  const tpH = Math.round(baseH * 0.28);
   const trackpad = figma.createRectangle();
   trackpad.name = "Force Touch Trackpad";
   trackpad.resize(tpW, tpH);
   trackpad.x = Math.round((deckW - tpW) / 2);
-  trackpad.y = Math.round(16 * hwScale);
-  trackpad.cornerRadius = Math.round(6 * hwScale);
-  trackpad.fills = [{ type: "SOLID", color: { r: 0.16, g: 0.17, b: 0.19 } }];
-  trackpad.strokes = [{ type: "SOLID", color: { r: 0.25, g: 0.28, b: 0.32 }, opacity: 0.5 }];
+  trackpad.y = kbY + kbH + Math.round(8 * hwScale);
+  trackpad.cornerRadius = Math.round(7 * hwScale);
+  trackpad.fills = [{ type: "SOLID", color: palette.deckBot, opacity: 0.7 }];
+  trackpad.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.4 }];
   trackpad.strokeWeight = 1;
   baseDeck.appendChild(trackpad);
 
-  // Front thumb notch opener
-  const tnW = Math.round(80 * hwScale);
-  const tnH = Math.max(4, Math.round(5 * hwScale));
+  // Curved Front Thumb Scoop Notch
+  const tnW = Math.round(118 * hwScale);
+  const tnH = Math.max(5, Math.round(7 * hwScale));
   const thumbNotch = figma.createRectangle();
-  thumbNotch.name = "Thumb Notch";
+  thumbNotch.name = "Thumb Scoop Notch";
   thumbNotch.resize(tnW, tnH);
   thumbNotch.x = Math.round((deckW - tnW) / 2);
   thumbNotch.y = baseH - tnH;
-  thumbNotch.cornerRadius = 2;
-  thumbNotch.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.11 } }];
+  thumbNotch.cornerRadius = Math.round(4 * hwScale);
+  thumbNotch.fills = [{ type: "SOLID", color: { r: 0.05, g: 0.06, b: 0.08 } }];
   baseDeck.appendChild(thumbNotch);
 
   device.appendChild(baseDeck);
-
   return device;
 }
 
-// ─── iPad Mockup Builder ─────────────────────────────────────
+// ─── iPad Pro Mockup Builder ─────────────────────────────────
 
 async function buildIPadMockup(
   screenComponent: ComponentNode,
   screenWidth: number,
   screenHeight: number,
   hwScale: number,
-  showGlare: boolean
+  showGlare: boolean,
+  palette: VectorFinishPalette
 ): Promise<FrameNode> {
-  const bezel = Math.max(16, Math.round(22 * hwScale));
-  const chassisW = screenWidth + bezel * 2;
-  const chassisH = screenHeight + bezel * 2;
+  const metalRail = Math.max(4, Math.round(5.5 * hwScale));
+  const glassBezel = Math.max(12, Math.round(16 * hwScale));
+  const totalBezel = metalRail + glassBezel;
+  const chassisW = screenWidth + totalBezel * 2;
+  const chassisH = screenHeight + totalBezel * 2;
   const cornerR = Math.round(36 * hwScale);
-  const screenCornerR = Math.round(24 * hwScale);
+  const glassCornerR = Math.round(31 * hwScale);
+  const screenCornerR = Math.round(22 * hwScale);
 
   const device = figma.createFrame();
   device.name = "iPad Pro Chassis";
   device.resize(chassisW, chassisH);
   device.cornerRadius = cornerR;
-  device.clipsContent = true;
+  device.clipsContent = false;
+  device.fills = [];
 
-  // Space Gray unibody
-  device.fills = [
+  // 1. Top Power Button, Side Volume Buttons & Magnetic Pencil Strip
+  const btnT = Math.max(3, Math.round(4 * hwScale));
+  addMetallicButton(device, "Top Power Button", Math.round(chassisW * 0.8), -btnT + 1, Math.round(44 * hwScale), btnT, palette, btnT);
+  addMetallicButton(device, "Volume Up", chassisW - 1, Math.round(chassisH * 0.1), btnT, Math.round(38 * hwScale), palette, btnT);
+  addMetallicButton(device, "Volume Down", chassisW - 1, Math.round(chassisH * 0.165), btnT, Math.round(38 * hwScale), palette, btnT);
+
+  const pencilStrip = figma.createRectangle();
+  pencilStrip.name = "Apple Pencil Pro Connector";
+  pencilStrip.resize(Math.max(2.5, Math.round(3 * hwScale)), Math.round(chassisH * 0.24));
+  pencilStrip.x = chassisW - Math.max(1.5, Math.round(2 * hwScale));
+  pencilStrip.y = Math.round(chassisH * 0.38);
+  pencilStrip.cornerRadius = btnT;
+  pencilStrip.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.09, b: 0.12 } }];
+  device.appendChild(pencilStrip);
+
+  // 2. Machined Aluminum Unibody Frame
+  const shell = figma.createFrame();
+  shell.name = "Unibody Aluminum Shell";
+  shell.resize(chassisW, chassisH);
+  shell.cornerRadius = cornerR;
+  shell.clipsContent = true;
+  shell.fills = [
     {
       type: "GRADIENT_LINEAR",
       gradientTransform: [
@@ -564,51 +952,71 @@ async function buildIPadMockup(
         [-0.6, 0.8, 0],
       ],
       gradientStops: [
-        { position: 0, color: { r: 0.16, g: 0.17, b: 0.2, a: 1 } },
-        { position: 1, color: { r: 0.07, g: 0.08, b: 0.1, a: 1 } },
+        { position: 0, color: { ...palette.top, a: 1 } },
+        { position: 0.5, color: { ...palette.mid, a: 1 } },
+        { position: 1, color: { ...palette.bot, a: 1 } },
       ],
     },
   ];
+  shell.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.7 }];
+  shell.strokeWeight = Math.max(1.5, Math.round(1.8 * hwScale * 10) / 10);
+  shell.strokeAlign = "INSIDE";
 
-  device.strokes = [
-    {
-      type: "SOLID",
-      color: { r: 0.35, g: 0.38, b: 0.44 },
-      opacity: 0.6,
-    },
-  ];
-  device.strokeWeight = Math.max(1.5, Math.round(1.5 * hwScale * 10) / 10);
+  // 3. Front Black Glass Display Bezel
+  const frontGlass = figma.createFrame();
+  frontGlass.name = "Black Glass Bezel";
+  frontGlass.resize(chassisW - metalRail * 2, chassisH - metalRail * 2);
+  frontGlass.x = metalRail;
+  frontGlass.y = metalRail;
+  frontGlass.cornerRadius = glassCornerR;
+  frontGlass.clipsContent = true;
+  frontGlass.fills = [{ type: "SOLID", color: { r: 0.02, g: 0.024, b: 0.032 } }];
+  frontGlass.strokes = [{ type: "SOLID", color: palette.rim, opacity: 0.25 }];
+  frontGlass.strokeWeight = 1;
 
-  // Screen Container
+  // Tandem OLED Screen
   const screen = figma.createFrame();
-  screen.name = "Liquid Retina Screen";
+  screen.name = "Tandem OLED Screen";
   screen.resize(screenWidth, screenHeight);
-  screen.x = bezel;
-  screen.y = bezel;
+  screen.x = glassBezel;
+  screen.y = glassBezel;
   screen.cornerRadius = screenCornerR;
   screen.clipsContent = true;
   screen.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
 
   embedSourceContent(screenComponent, screen, screenWidth, screenHeight);
 
-  // Front camera pinhole on top bezel
-  const camSize = Math.round(8 * hwScale);
-  const camDot = figma.createEllipse();
-  camDot.name = "Front Camera";
-  camDot.resize(camSize, camSize);
-  camDot.x = Math.round(chassisW / 2 - camSize / 2);
-  camDot.y = Math.round(bezel / 2 - camSize / 2);
-  camDot.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.08, b: 0.14 } }];
-  camDot.strokes = [{ type: "SOLID", color: { r: 0.2, g: 0.25, b: 0.35 }, opacity: 0.5 }];
-  camDot.strokeWeight = 1;
-  device.appendChild(camDot);
-
   if (showGlare) {
-    const glare = createGlareSheen(screenWidth, screenHeight, screenCornerR);
-    screen.appendChild(glare);
+    screen.appendChild(createGlareSheen(screenWidth, screenHeight, screenCornerR));
   }
 
-  device.appendChild(screen);
+  frontGlass.appendChild(screen);
+
+  // TrueDepth Sensor Cluster on Top Glass Bezel (Sapphire Camera + IR Sensor)
+  const camOuter = Math.round(11 * hwScale);
+  const camY = Math.round(glassBezel / 2 - camOuter / 2);
+  const camRing = figma.createEllipse();
+  camRing.name = "TrueDepth Camera Ring";
+  camRing.resize(camOuter, camOuter);
+  camRing.x = Math.round(frontGlass.width / 2 - camOuter / 2);
+  camRing.y = camY;
+  camRing.fills = [{ type: "SOLID", color: { r: 0.04, g: 0.1, b: 0.22 } }];
+  camRing.strokes = [{ type: "SOLID", color: { r: 0.22, g: 0.3, b: 0.44 }, opacity: 0.6 }];
+  camRing.strokeWeight = 1;
+  frontGlass.appendChild(camRing);
+
+  const irSz = Math.round(6 * hwScale);
+  const irSensor = figma.createEllipse();
+  irSensor.name = "IR Flood Sensor";
+  irSensor.resize(irSz, irSz);
+  irSensor.x = camRing.x - Math.round(18 * hwScale);
+  irSensor.y = Math.round(glassBezel / 2 - irSz / 2);
+  irSensor.fills = [{ type: "SOLID", color: { r: 0.06, g: 0.07, b: 0.1 } }];
+  frontGlass.appendChild(irSensor);
+
+  shell.appendChild(frontGlass);
+  addFlushBottomPortAndSpeakers(shell, chassisW, chassisH, metalRail, hwScale, palette, 5, 5);
+  device.appendChild(shell);
   return device;
 }
 
@@ -621,18 +1029,18 @@ function createGlareSheen(w: number, h: number, cornerR: number): RectangleNode 
   glare.cornerRadius = cornerR;
   glare.locked = true;
 
-  // Diagonal studio light reflection gradient
+  // Refined curved studio window light highlight (subtle top-left sheen without washing out UI)
   glare.fills = [
     {
       type: "GRADIENT_LINEAR",
       gradientTransform: [
-        [0.8, 0.6, 0],
-        [-0.6, 0.8, 0],
+        [0.82, 0.58, 0],
+        [-0.58, 0.82, 0],
       ],
       gradientStops: [
-        { position: 0, color: { r: 1, g: 1, b: 1, a: 0.22 } },
-        { position: 0.35, color: { r: 1, g: 1, b: 1, a: 0.06 } },
-        { position: 0.7, color: { r: 1, g: 1, b: 1, a: 0 } },
+        { position: 0, color: { r: 1, g: 1, b: 1, a: 0.16 } },
+        { position: 0.32, color: { r: 1, g: 1, b: 1, a: 0.045 } },
+        { position: 0.62, color: { r: 1, g: 1, b: 1, a: 0 } },
       ],
     },
   ];

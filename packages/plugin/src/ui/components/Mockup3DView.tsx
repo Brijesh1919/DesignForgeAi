@@ -64,6 +64,52 @@ const FINISH_OPTIONS: { id: DeviceFinish; label: string; color: string }[] = [
   { id: "gold", label: "Desert", color: "#cab08a" },
 ];
 
+const VECTOR_CSS_PALETTE: Record<
+  DeviceFinish,
+  { shell: string; rim: string; btn: string; deck: string; lip: string; text: string }
+> = {
+  "dark-titanium": {
+    shell: "linear-gradient(135deg, #333842 0%, #1C1E25 50%, #0F1116 100%)",
+    rim: "rgba(180, 192, 212, 0.42)",
+    btn: "linear-gradient(180deg, #525967 0%, #262A33 100%)",
+    deck: "linear-gradient(180deg, #323742 0%, #1A1D24 100%)",
+    lip: "linear-gradient(90deg, #16181F 0%, #373D4A 30%, #373D4A 70%, #16181F 100%)",
+    text: "#64748B",
+  },
+  "natural-titanium": {
+    shell: "linear-gradient(135deg, #BDB7AE 0%, #8E8880 50%, #68635D 100%)",
+    rim: "rgba(244, 240, 234, 0.72)",
+    btn: "linear-gradient(180deg, #DCD6CD 0%, #928C84 100%)",
+    deck: "linear-gradient(180deg, #ACA69D 0%, #7C7770 100%)",
+    lip: "linear-gradient(90deg, #69645E 0%, #C6C0B7 30%, #C6C0B7 70%, #69645E 100%)",
+    text: "#5C5852",
+  },
+  silver: {
+    shell: "linear-gradient(135deg, #F1F4F8 0%, #CFD5DF 50%, #AAB3C2 100%)",
+    rim: "rgba(255, 255, 255, 0.9)",
+    btn: "linear-gradient(180deg, #FFFFFF 0%, #BEC6D3 100%)",
+    deck: "linear-gradient(180deg, #E3E7EE 0%, #BCC3CF 100%)",
+    lip: "linear-gradient(90deg, #9EA6B5 0%, #F1F4F8 30%, #F1F4F8 70%, #9EA6B5 100%)",
+    text: "#64748B",
+  },
+  "midnight-blue": {
+    shell: "linear-gradient(135deg, #354363 0%, #1E273D 50%, #101624 100%)",
+    rim: "rgba(148, 174, 224, 0.45)",
+    btn: "linear-gradient(180deg, #536691 0%, #26314A 100%)",
+    deck: "linear-gradient(180deg, #2E3A57 0%, #192033 100%)",
+    lip: "linear-gradient(90deg, #131826 0%, #3E4D70 30%, #3E4D70 70%, #131826 100%)",
+    text: "#7B8CA8",
+  },
+  gold: {
+    shell: "linear-gradient(135deg, #E2CFAF 0%, #BA9E78 50%, #8C7354 100%)",
+    rim: "rgba(255, 239, 214, 0.72)",
+    btn: "linear-gradient(180deg, #F2DEC0 0%, #AE926C 100%)",
+    deck: "linear-gradient(180deg, #D5BE9A 0%, #9E8360 100%)",
+    lip: "linear-gradient(90deg, #8B7253 0%, #E7D2B0 30%, #E7D2B0 70%, #8B7253 100%)",
+    text: "#6E5B45",
+  },
+};
+
 export const Mockup3DView: React.FC = () => {
   const { sendMessage } = useFigmaMessages();
   const stageRef = useRef<ThreeDStageHandle>(null);
@@ -302,6 +348,7 @@ export const Mockup3DView: React.FC = () => {
       payload: {
         nodeId: selectedFrame?.id,
         deviceType,
+        deviceFinish,
         pitch: Math.max(-30, Math.min(30, pitch)),
         yaw: Math.max(-45, Math.min(45, yaw)),
         elevation,
@@ -570,31 +617,29 @@ export const Mockup3DView: React.FC = () => {
           </div>
         </div>
 
-        {/* Hardware Finish (Studio Mode) */}
-        {renderMode === "studio" && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--bg-secondary)", border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)", padding: "7px 10px", flexShrink: 0 }}>
-            <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--text-secondary)" }}>Hardware Finish</span>
-            <div style={{ display: "flex", gap: "6px" }}>
-              {FINISH_OPTIONS.map((f) => (
-                <button
-                  key={f.id}
-                  onClick={() => setDeviceFinish(f.id)}
-                  title={f.label}
-                  style={{
-                    width: "18px",
-                    height: "18px",
-                    borderRadius: "50%",
-                    background: f.color,
-                    border: deviceFinish === f.id ? "2px solid #3B82F6" : "1px solid rgba(255,255,255,0.25)",
-                    boxShadow: deviceFinish === f.id ? "0 0 0 2px rgba(59,130,246,0.35)" : "none",
-                    cursor: "pointer",
-                    padding: 0,
-                  }}
-                />
-              ))}
-            </div>
+        {/* Hardware Finish (Both Studio & Live Vector) */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--bg-secondary)", border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)", padding: "7px 10px", flexShrink: 0 }}>
+          <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--text-secondary)" }}>Hardware Finish</span>
+          <div style={{ display: "flex", gap: "6px" }}>
+            {FINISH_OPTIONS.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setDeviceFinish(f.id)}
+                title={f.label}
+                style={{
+                  width: "18px",
+                  height: "18px",
+                  borderRadius: "50%",
+                  background: f.color,
+                  border: deviceFinish === f.id ? "2px solid #3B82F6" : "1px solid rgba(255,255,255,0.25)",
+                  boxShadow: deviceFinish === f.id ? "0 0 0 2px rgba(59,130,246,0.35)" : "none",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
+            ))}
           </div>
-        )}
+        </div>
 
         {/* Camera Angle Presets */}
         <div style={{ display: "flex", flexDirection: "column", gap: "5px", flexShrink: 0 }}>
@@ -1197,252 +1242,458 @@ export const Mockup3DView: React.FC = () => {
                   position: "relative",
                 }}
               >
-                {deviceType === "iphone" && (
-                  <div
-                    style={{
-                      width: "135px",
-                      height: "265px",
-                      borderRadius: "32px",
-                      background: "linear-gradient(135deg, #1E2430 0%, #0F1218 100%)",
-                      border: "2.5px solid rgba(255, 255, 255, 0.22)",
-                      boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.8), 0 20px 40px rgba(0, 0, 0, 0.65)",
-                      padding: "6px",
-                      position: "relative",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        borderRadius: "26px",
-                        background: "linear-gradient(135deg, #090D16 0%, #04060A 100%)",
-                        position: "relative",
-                        overflow: "hidden",
-                        display: "flex",
-                        flexDirection: "column",
-                        padding: selectedPreviewUrl ? "0" : "8px",
-                      }}
-                    >
+                {deviceType === "iphone" && (() => {
+                  const pal = VECTOR_CSS_PALETTE[deviceFinish];
+                  return (
+                    <div style={{ position: "relative" }}>
+                      {/* Left Titanium Hardware Pill Buttons */}
+                      <div style={{ position: "absolute", left: "-2.5px", top: "44px", width: "3px", height: "12px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      <div style={{ position: "absolute", left: "-2.5px", top: "63px", width: "3px", height: "22px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      <div style={{ position: "absolute", left: "-2.5px", top: "89px", width: "3px", height: "22px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      {/* Right Power & Camera Control */}
+                      <div style={{ position: "absolute", right: "-2.5px", top: "68px", width: "3px", height: "30px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      <div style={{ position: "absolute", right: "-1.5px", top: "152px", width: "2px", height: "20px", borderRadius: "9999px", background: "#141820", border: `0.5px solid ${pal.rim}` }} />
+
                       <div
                         style={{
-                          position: selectedPreviewUrl ? "absolute" : "relative",
-                          top: selectedPreviewUrl ? "8px" : undefined,
-                          left: selectedPreviewUrl ? "50%" : undefined,
-                          transform: selectedPreviewUrl ? "translateX(-50%)" : undefined,
-                          width: "44px",
-                          height: "13px",
-                          background: "#000000",
-                          borderRadius: "7px",
-                          margin: selectedPreviewUrl ? "0" : "0 auto 6px",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "flex-end",
-                          paddingRight: "4px",
-                          zIndex: 15,
+                          width: "136px",
+                          height: "272px",
+                          borderRadius: "32px",
+                          background: pal.shell,
+                          border: `1.5px solid ${pal.rim}`,
+                          boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.72), 0 22px 44px rgba(0, 0, 0, 0.68)",
+                          padding: "3px",
+                          position: "relative",
+                          overflow: "hidden",
                         }}
                       >
-                        <div style={{ width: "4px", height: "4px", borderRadius: "50%", background: "#1E3A8A" }} />
-                      </div>
-
-                      {selectedPreviewUrl ? (
-                        <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "26px" }}>
-                          <img
-                            src={selectedPreviewUrl}
-                            alt={selectedFrame?.name || "App screen"}
-                            style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
-                          />
-                        </div>
-                      ) : (
-                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "6px", padding: "4px 2px" }}>
-                          <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#FFFFFF" }}>DesignForge Screen</div>
-                          <div style={{ width: "100%", height: "48px", borderRadius: "8px", background: "linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)", padding: "6px" }}>
-                            <div style={{ fontSize: "6.5px", color: "rgba(255,255,255,0.7)" }}>LIVE ❖</div>
-                            <div style={{ fontSize: "10px", fontWeight: 800, color: "#FFFFFF", marginTop: "2px" }}>Component</div>
-                          </div>
-                        </div>
-                      )}
-
-                      {showGlare && (
+                        {/* Bottom Flush Rounded USB-C & Speaker Dots */}
                         <div
                           style={{
                             position: "absolute",
-                            inset: 0,
-                            background: "linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 35%, rgba(255, 255, 255, 0) 65%)",
-                            pointerEvents: "none",
-                            zIndex: 20,
+                            bottom: "0.75px",
+                            left: "50%",
+                            transform: "translateX(-50%)",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "2px",
+                            zIndex: 30,
                           }}
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
+                        >
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "10px", height: "2px", borderRadius: "9999px", background: "#050608", border: `0.4px solid ${pal.rim}`, margin: "0 2px" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                        </div>
+                        {/* Antenna Bands */}
+                        <div style={{ position: "absolute", left: 0, top: "30px", width: "3px", height: "2px", background: "rgba(10,12,16,0.55)" }} />
+                        <div style={{ position: "absolute", right: 0, top: "30px", width: "3px", height: "2px", background: "rgba(10,12,16,0.55)" }} />
+                        <div style={{ position: "absolute", left: 0, bottom: "30px", width: "3px", height: "2px", background: "rgba(10,12,16,0.55)" }} />
+                        <div style={{ position: "absolute", right: 0, bottom: "30px", width: "3px", height: "2px", background: "rgba(10,12,16,0.55)" }} />
 
-                {deviceType === "macbook" && (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                    <div
-                      style={{
-                        width: "250px",
-                        height: "160px",
-                        borderRadius: "12px",
-                        background: "linear-gradient(135deg, #1E232E 0%, #11141B 100%)",
-                        border: "2px solid rgba(255, 255, 255, 0.22)",
-                        boxShadow: "0 18px 36px rgba(0, 0, 0, 0.65)",
-                        padding: "6px 7px 14px",
-                        position: "relative",
-                        overflow: "hidden",
-                      }}
-                    >
+                        {/* Ceramic Shield Black Glass Surround */}
+                        <div
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            borderRadius: "29px",
+                            background: "#040507",
+                            padding: "4.5px",
+                            position: "relative",
+                            overflow: "hidden",
+                          }}
+                        >
+                          {/* Top Earpiece Micro-Slit */}
+                          <div style={{ position: "absolute", top: "1.5px", left: "50%", transform: "translateX(-50%)", width: "20px", height: "1.5px", borderRadius: "1px", background: "#1A1E26", zIndex: 25 }} />
+
+                          <div
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              borderRadius: "24px",
+                              background: "linear-gradient(135deg, #090D16 0%, #04060A 100%)",
+                              position: "relative",
+                              overflow: "hidden",
+                              display: "flex",
+                              flexDirection: "column",
+                              padding: selectedPreviewUrl ? "0" : "8px",
+                            }}
+                          >
+                            {/* Dynamic Island with IR & Coated Sapphire Lens */}
+                            <div
+                              style={{
+                                position: selectedPreviewUrl ? "absolute" : "relative",
+                                top: selectedPreviewUrl ? "6px" : undefined,
+                                left: selectedPreviewUrl ? "50%" : undefined,
+                                transform: selectedPreviewUrl ? "translateX(-50%)" : undefined,
+                                width: "42px",
+                                height: "12px",
+                                background: "#010103",
+                                border: "0.5px solid rgba(255,255,255,0.08)",
+                                borderRadius: "6px",
+                                margin: selectedPreviewUrl ? "0" : "0 auto 6px",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                padding: "0 4px",
+                                zIndex: 15,
+                              }}
+                            >
+                              <div style={{ width: "3.5px", height: "3.5px", borderRadius: "50%", background: "#0A0E16" }} />
+                              <div style={{ width: "5.5px", height: "5.5px", borderRadius: "50%", background: "#0E1D3B", border: "0.75px solid rgba(96,165,250,0.45)", position: "relative" }}>
+                                <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "#BFDBFE", position: "absolute", top: "1px", left: "1px" }} />
+                              </div>
+                            </div>
+
+                            {selectedPreviewUrl ? (
+                              <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "24px" }}>
+                                <img
+                                  src={selectedPreviewUrl}
+                                  alt={selectedFrame?.name || "App screen"}
+                                  style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
+                                />
+                              </div>
+                            ) : (
+                              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "6px", padding: "4px 2px" }}>
+                                <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#FFFFFF" }}>DesignForge Screen</div>
+                                <div style={{ width: "100%", height: "48px", borderRadius: "8px", background: "linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)", padding: "6px" }}>
+                                  <div style={{ fontSize: "6.5px", color: "rgba(255,255,255,0.7)" }}>LIVE ❖</div>
+                                  <div style={{ fontSize: "10px", fontWeight: 800, color: "#FFFFFF", marginTop: "2px" }}>Component</div>
+                                </div>
+                              </div>
+                            )}
+
+                            {showGlare && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  inset: 0,
+                                  background: "linear-gradient(135deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0.04) 32%, rgba(255, 255, 255, 0) 60%)",
+                                  pointerEvents: "none",
+                                  zIndex: 20,
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {deviceType === "macbook" && (() => {
+                  const pal = VECTOR_CSS_PALETTE[deviceFinish];
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                      {/* Display Lid */}
                       <div
                         style={{
-                          width: "100%",
-                          height: "100%",
-                          borderRadius: "6px",
-                          background: "linear-gradient(135deg, #0A0F1D 0%, #05070D 100%)",
+                          width: "256px",
+                          height: "164px",
+                          borderRadius: "12px",
+                          background: pal.shell,
+                          border: `1.5px solid ${pal.rim}`,
+                          boxShadow: "0 18px 36px rgba(0, 0, 0, 0.65)",
+                          padding: "3px",
                           position: "relative",
                           overflow: "hidden",
-                          padding: selectedPreviewUrl ? "0" : "8px",
                         }}
                       >
                         <div
                           style={{
-                            position: selectedPreviewUrl ? "absolute" : "relative",
-                            top: selectedPreviewUrl ? 0 : "-8px",
-                            left: selectedPreviewUrl ? "50%" : undefined,
-                            transform: selectedPreviewUrl ? "translateX(-50%)" : undefined,
-                            width: "36px",
-                            height: "7px",
-                            background: "#000000",
-                            borderRadius: selectedPreviewUrl ? "0 0 4px 4px" : "2px",
-                            margin: selectedPreviewUrl ? 0 : "-8px auto 6px",
-                            zIndex: 15,
+                            width: "100%",
+                            height: "100%",
+                            borderRadius: "9px",
+                            background: "#050609",
+                            border: "0.75px solid rgba(255,255,255,0.08)",
+                            padding: "4px 4px 11px",
+                            position: "relative",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              borderRadius: "5px",
+                              background: "linear-gradient(135deg, #0A0F1D 0%, #05070D 100%)",
+                              position: "relative",
+                              overflow: "hidden",
+                              padding: selectedPreviewUrl ? "0" : "8px",
+                            }}
+                          >
+                            {/* FaceTime Notch */}
+                            <div
+                              style={{
+                                position: selectedPreviewUrl ? "absolute" : "relative",
+                                top: selectedPreviewUrl ? 0 : "-8px",
+                                left: selectedPreviewUrl ? "50%" : undefined,
+                                transform: selectedPreviewUrl ? "translateX(-50%)" : undefined,
+                                width: "32px",
+                                height: "6.5px",
+                                background: "#020305",
+                                borderRadius: selectedPreviewUrl ? "0 0 3.5px 3.5px" : "2px",
+                                margin: selectedPreviewUrl ? 0 : "-8px auto 6px",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                zIndex: 15,
+                              }}
+                            >
+                              <div style={{ width: "3px", height: "3px", borderRadius: "50%", background: "#142F66" }} />
+                            </div>
+
+                            {selectedPreviewUrl ? (
+                              <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "5px" }}>
+                                <img
+                                  src={selectedPreviewUrl}
+                                  alt={selectedFrame?.name || "MacBook screen"}
+                                  style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <div style={{ fontSize: "9px", fontWeight: 700, color: "#FFFFFF" }}>Live Component Screen</div>
+                                <div style={{ display: "flex", gap: "6px", marginTop: "8px" }}>
+                                  <div style={{ flex: 1, height: "54px", borderRadius: "4px", background: "linear-gradient(135deg, #3B82F6 0%, #1D4ED8 100%)" }} />
+                                  <div style={{ flex: 1, height: "54px", borderRadius: "4px", background: "rgba(255, 255, 255, 0.06)" }} />
+                                </div>
+                              </>
+                            )}
+
+                            {showGlare && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  inset: 0,
+                                  background: "linear-gradient(135deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0) 60%)",
+                                  pointerEvents: "none",
+                                  zIndex: 20,
+                                }}
+                              />
+                            )}
+                          </div>
+                          <div style={{ position: "absolute", bottom: "1.5px", left: "50%", transform: "translateX(-50%)", fontSize: "5.5px", fontWeight: 600, color: pal.text, letterSpacing: "0.3px" }}>
+                            MacBook Pro
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Black Anodized Hinge Clutch */}
+                      <div style={{ width: "194px", height: "3.5px", background: "#0A0C10", borderRadius: "1px", marginTop: "-1px", zIndex: 2 }} />
+
+                      {/* Full Unibody Keyboard Deck */}
+                      <div
+                        style={{
+                          width: "282px",
+                          height: "66px",
+                          background: pal.deck,
+                          borderRadius: "4px 4px 8px 8px",
+                          border: `1px solid ${pal.rim}`,
+                          boxShadow: "0 12px 26px rgba(0, 0, 0, 0.75)",
+                          marginTop: "-1.5px",
+                          padding: "5px 14px 7px",
+                          display: "flex",
+                          flexDirection: "column",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          position: "relative",
+                        }}
+                      >
+                        {/* Upper Keyboard Well + Subtle Laser-Perforated Speaker Grilles */}
+                        <div style={{ width: "100%", display: "flex", alignItems: "stretch", gap: "6px", height: "34px" }}>
+                          <div
+                            style={{
+                              width: "22px",
+                              borderRadius: "2px",
+                              backgroundColor: "rgba(0, 0, 0, 0.08)",
+                              backgroundImage: "radial-gradient(rgba(0, 0, 0, 0.32) 0.55px, transparent 0.55px)",
+                              backgroundSize: "2.5px 2.5px",
+                              border: "0.5px solid rgba(0, 0, 0, 0.14)",
+                            }}
+                          />
+                          <div
+                            style={{
+                              flex: 1,
+                              borderRadius: "3px",
+                              background: "#0B0D12",
+                              border: "0.5px solid rgba(0,0,0,0.65)",
+                              padding: "2px 3px",
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                            }}
+                          >
+                            {[0, 1, 2, 3, 4].map((r) => (
+                              <div key={r} style={{ display: "flex", gap: "1.5px", height: r === 0 ? "3px" : "4px" }}>
+                                {Array.from({ length: r === 4 ? 9 : 14 }).map((_, c) => (
+                                  <div
+                                    key={c}
+                                    style={{
+                                      flex: r === 4 && c === 4 ? 5 : 1,
+                                      background: "#171A22",
+                                      borderRadius: "1px",
+                                      borderTop: "0.5px solid rgba(255,255,255,0.12)",
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                          <div
+                            style={{
+                              width: "22px",
+                              borderRadius: "2px",
+                              backgroundColor: "rgba(0, 0, 0, 0.08)",
+                              backgroundImage: "radial-gradient(rgba(0, 0, 0, 0.32) 0.55px, transparent 0.55px)",
+                              backgroundSize: "2.5px 2.5px",
+                              border: "0.5px solid rgba(0, 0, 0, 0.14)",
+                            }}
+                          />
+                        </div>
+
+                        {/* Force Touch Trackpad */}
+                        <div
+                          style={{
+                            width: "92px",
+                            height: "18px",
+                            borderRadius: "3px",
+                            background: "rgba(0, 0, 0, 0.14)",
+                            border: `0.75px solid ${pal.rim}`,
                           }}
                         />
 
-                        {selectedPreviewUrl ? (
-                          <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "6px" }}>
-                            <img
-                              src={selectedPreviewUrl}
-                              alt={selectedFrame?.name || "MacBook screen"}
-                              style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
-                            />
-                          </div>
-                        ) : (
-                          <>
-                            <div style={{ fontSize: "9px", fontWeight: 700, color: "#FFFFFF" }}>Live Component Screen</div>
-                            <div style={{ display: "flex", gap: "6px", marginTop: "8px" }}>
-                              <div style={{ flex: 1, height: "54px", borderRadius: "4px", background: "linear-gradient(135deg, #3B82F6 0%, #1D4ED8 100%)" }} />
-                              <div style={{ flex: 1, height: "54px", borderRadius: "4px", background: "rgba(255, 255, 255, 0.06)" }} />
-                            </div>
-                          </>
-                        )}
+                        {/* Sculpted Front Thumb Scoop */}
+                        <div style={{ position: "absolute", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "44px", height: "3px", borderRadius: "2px 2px 0 0", background: "#0A0C10" }} />
+                      </div>
 
-                        {showGlare && (
+                      {/* Aluminum Front Side Lip */}
+                      <div style={{ width: "282px", height: "5px", borderRadius: "0 0 6px 6px", background: pal.lip, marginTop: "-1px", borderBottom: "0.5px solid rgba(0,0,0,0.6)" }} />
+                    </div>
+                  );
+                })()}
+
+                {deviceType === "ipad" && (() => {
+                  const pal = VECTOR_CSS_PALETTE[deviceFinish];
+                  return (
+                    <div style={{ position: "relative" }}>
+                      {/* Top Power Pill Button */}
+                      <div style={{ position: "absolute", top: "-2.5px", right: "24px", width: "20px", height: "3px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      {/* Side Volume Pill Buttons + Apple Pencil Strip */}
+                      <div style={{ position: "absolute", right: "-2.5px", top: "24px", width: "3px", height: "16px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      <div style={{ position: "absolute", right: "-2.5px", top: "44px", width: "3px", height: "16px", borderRadius: "9999px", background: pal.btn, border: `0.5px solid ${pal.rim}` }} />
+                      <div style={{ position: "absolute", right: "-1.5px", top: "96px", width: "2px", height: "64px", borderRadius: "9999px", background: "#141820" }} />
+
+                      <div
+                        style={{
+                          width: "188px",
+                          height: "262px",
+                          borderRadius: "22px",
+                          background: pal.shell,
+                          border: `1.5px solid ${pal.rim}`,
+                          boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.65), 0 20px 40px rgba(0, 0, 0, 0.65)",
+                          padding: "3px",
+                          position: "relative",
+                          overflow: "hidden",
+                        }}
+                      >
+                        {/* Bottom Flush Rounded USB-C & Speaker Dots */}
+                        <div
+                          style={{
+                            position: "absolute",
+                            bottom: "0.75px",
+                            left: "50%",
+                            transform: "translateX(-50%)",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "2px",
+                            zIndex: 30,
+                          }}
+                        >
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "10px", height: "2px", borderRadius: "9999px", background: "#050608", border: `0.4px solid ${pal.rim}`, margin: "0 3px" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                          <div style={{ width: "1.5px", height: "1.5px", borderRadius: "50%", background: "rgba(0,0,0,0.65)" }} />
+                        </div>
+                        <div
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            borderRadius: "19px",
+                            background: "#040507",
+                            padding: "6.5px",
+                            position: "relative",
+                            overflow: "hidden",
+                          }}
+                        >
+                          {/* TrueDepth Front Sensor Cluster */}
                           <div
                             style={{
                               position: "absolute",
-                              inset: 0,
-                              background: "linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 60%)",
-                              pointerEvents: "none",
-                              zIndex: 20,
+                              top: "2px",
+                              left: "50%",
+                              transform: "translateX(-50%)",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              zIndex: 25,
                             }}
-                          />
-                        )}
+                          >
+                            <div style={{ width: "2.5px", height: "2.5px", borderRadius: "50%", background: "#111622" }} />
+                            <div style={{ width: "4.5px", height: "4.5px", borderRadius: "50%", background: "#0F2654", border: "0.75px solid rgba(96,165,250,0.45)" }} />
+                          </div>
+
+                          <div
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              borderRadius: "13px",
+                              background: "linear-gradient(135deg, #090E1A 0%, #04060B 100%)",
+                              position: "relative",
+                              overflow: "hidden",
+                              padding: selectedPreviewUrl ? "0" : "8px",
+                            }}
+                          >
+                            {selectedPreviewUrl ? (
+                              <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "13px" }}>
+                                <img
+                                  src={selectedPreviewUrl}
+                                  alt={selectedFrame?.name || "iPad screen"}
+                                  style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <div style={{ fontSize: "9px", fontWeight: 700, color: "#FFFFFF" }}>Live iPad Component</div>
+                                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", marginTop: "8px" }}>
+                                  <div style={{ height: "70px", borderRadius: "6px", background: "linear-gradient(135deg, #0EA5E9 0%, #0369A1 100%)" }} />
+                                  <div style={{ height: "70px", borderRadius: "6px", background: "rgba(255, 255, 255, 0.06)" }} />
+                                </div>
+                              </>
+                            )}
+
+                            {showGlare && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  inset: 0,
+                                  background: "linear-gradient(135deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0) 60%)",
+                                  pointerEvents: "none",
+                                  zIndex: 20,
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-
-                    <div
-                      style={{
-                        width: "270px",
-                        height: "26px",
-                        background: "linear-gradient(to bottom, #252A36 0%, #181B22 100%)",
-                        borderRadius: "2px 2px 7px 7px",
-                        border: "1px solid rgba(255, 255, 255, 0.15)",
-                        boxShadow: "0 10px 22px rgba(0, 0, 0, 0.75)",
-                        marginTop: "-5px",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <div style={{ width: "56px", height: "14px", background: "#1C202A", borderRadius: "3px", border: "1px solid rgba(255, 255, 255, 0.1)" }} />
-                    </div>
-                  </div>
-                )}
-
-                {deviceType === "ipad" && (
-                  <div
-                    style={{
-                      width: "185px",
-                      height: "260px",
-                      borderRadius: "22px",
-                      background: "linear-gradient(135deg, #1C212B 0%, #0F1218 100%)",
-                      border: "2.5px solid rgba(255, 255, 255, 0.2)",
-                      boxShadow: "0 20px 40px rgba(0, 0, 0, 0.65)",
-                      padding: "8px",
-                      position: "relative",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        borderRadius: "15px",
-                        background: "linear-gradient(135deg, #090E1A 0%, #04060B 100%)",
-                        position: "relative",
-                        overflow: "hidden",
-                        padding: selectedPreviewUrl ? "0" : "8px",
-                      }}
-                    >
-                      <div
-                        style={{
-                          position: selectedPreviewUrl ? "absolute" : "relative",
-                          top: selectedPreviewUrl ? "6px" : undefined,
-                          left: selectedPreviewUrl ? "50%" : undefined,
-                          transform: selectedPreviewUrl ? "translateX(-50%)" : undefined,
-                          width: "5px",
-                          height: "5px",
-                          borderRadius: "50%",
-                          background: "#0F172A",
-                          border: "1px solid rgba(255,255,255,0.2)",
-                          margin: selectedPreviewUrl ? 0 : "0 auto 8px",
-                          zIndex: 15,
-                        }}
-                      />
-
-                      {selectedPreviewUrl ? (
-                        <div style={{ width: "100%", height: "100%", position: "relative", overflow: "hidden", borderRadius: "15px" }}>
-                          <img
-                            src={selectedPreviewUrl}
-                            alt={selectedFrame?.name || "iPad screen"}
-                            style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top center", display: "block" }}
-                          />
-                        </div>
-                      ) : (
-                        <>
-                          <div style={{ fontSize: "9px", fontWeight: 700, color: "#FFFFFF" }}>Live iPad Component</div>
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", marginTop: "8px" }}>
-                            <div style={{ height: "70px", borderRadius: "6px", background: "linear-gradient(135deg, #0EA5E9 0%, #0369A1 100%)" }} />
-                            <div style={{ height: "70px", borderRadius: "6px", background: "rgba(255, 255, 255, 0.06)" }} />
-                          </div>
-                        </>
-                      )}
-
-                      {showGlare && (
-                        <div
-                          style={{
-                            position: "absolute",
-                            inset: 0,
-                            background: "linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 60%)",
-                            pointerEvents: "none",
-                            zIndex: 20,
-                          }}
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
           )}
