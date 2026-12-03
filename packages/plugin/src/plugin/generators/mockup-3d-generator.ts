@@ -19,7 +19,7 @@ export interface MockupBackgroundConfig {
   gradientStart?: string;
   gradientEnd?: string;
   gradientAngle?: number;
-  scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep";
+  scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep" | "terrazzo";
   imageDataUrl?: string | null;
 }
 
@@ -209,10 +209,10 @@ export async function generateDeviceMockup(
     const hasCustomBg = options.background && options.background.mode !== "transparent";
     masterFrame.clipsContent = Boolean(hasCustomBg);
     masterFrame.cornerRadius = hasCustomBg ? 28 : 0;
-    applyBackgroundToFrame(masterFrame, options.background);
 
     const margin = Math.round(Math.max(140, mockupGroup.width * 0.14) + elevation);
     masterFrame.resize(mockupGroup.width + margin * 2, mockupGroup.height + margin * 2);
+    applyBackgroundToFrame(masterFrame, options.background);
 
     if (createdComponent || createdFallback) {
       masterFrame.x = screenComponent.x + screenComponent.width + 80;
@@ -1449,32 +1449,68 @@ function applyBackgroundToFrame(frame: FrameNode, background?: MockupBackgroundC
     return;
   }
 
+  const fw = Math.max(400, Math.round(frame.width));
+  const fh = Math.max(400, Math.round(frame.height));
+
+  const addStudioLightingOverlay = (backdropGroup: FrameNode, lightStrength: number = 0.14) => {
+    const keyGlow = figma.createEllipse();
+    keyGlow.name = "Studio Keylight Glow";
+    keyGlow.resize(Math.round(fw * 0.9), Math.round(fh * 0.85));
+    keyGlow.x = Math.round(fw * 0.18);
+    keyGlow.y = -Math.round(fh * 0.22);
+    keyGlow.fills = [
+      {
+        type: "GRADIENT_RADIAL",
+        gradientTransform: [
+          [1, 0, 0],
+          [0, 1, 0],
+        ],
+        gradientStops: [
+          { position: 0, color: { r: 1, g: 0.98, b: 0.94, a: lightStrength } },
+          { position: 0.6, color: { r: 1, g: 0.98, b: 0.94, a: lightStrength * 0.25 } },
+          { position: 1, color: { r: 1, g: 0.98, b: 0.94, a: 0 } },
+        ],
+      },
+    ];
+    backdropGroup.appendChild(keyGlow);
+
+    const vignette = figma.createRectangle();
+    vignette.name = "Studio Vignette";
+    vignette.resize(fw, fh);
+    vignette.fills = [
+      {
+        type: "GRADIENT_RADIAL",
+        gradientTransform: [
+          [1, 0, 0],
+          [0, 1, 0],
+        ],
+        gradientStops: [
+          { position: 0, color: { r: 0, g: 0, b: 0, a: 0 } },
+          { position: 0.65, color: { r: 0, g: 0, b: 0, a: 0.04 } },
+          { position: 1, color: { r: 0, g: 0, b: 0, a: 0.24 } },
+        ],
+      },
+    ];
+    backdropGroup.appendChild(vignette);
+  };
+
   if (background.mode === "solid") {
     frame.fills = [{ type: "SOLID", color: hexToRgb(background.solidColor || "#0F172A") }];
+    const bgGroup = figma.createFrame();
+    bgGroup.name = "Studio Backdrop Lighting";
+    bgGroup.resize(fw, fh);
+    bgGroup.fills = [];
+    bgGroup.clipsContent = true;
+    bgGroup.locked = true;
+    addStudioLightingOverlay(bgGroup, 0.14);
+    frame.insertChild(0, bgGroup);
     return;
   }
 
-  if (background.mode === "gradient" || background.mode === "scene") {
-    let startHex = background.gradientStart || "#1E1B4B";
-    let endHex = background.gradientEnd || "#0F172A";
-    let angleDeg = background.gradientAngle ?? 135;
-
-    if (background.mode === "scene") {
-      if (background.scenePreset === "warm-wood") {
-        startHex = "#4A3423";
-        endHex = "#24170F";
-        angleDeg = 180;
-      } else if (background.scenePreset === "studio-sweep") {
-        startHex = "#F1F5F9";
-        endHex = "#CBD5E1";
-        angleDeg = 180;
-      } else {
-        startHex = "#1E222B";
-        endHex = "#090B10";
-        angleDeg = 180;
-      }
-    }
-
+  if (background.mode === "gradient") {
+    const startHex = background.gradientStart || "#1E1B4B";
+    const endHex = background.gradientEnd || "#0F172A";
+    const angleDeg = background.gradientAngle ?? 135;
     const rad = ((angleDeg - 90) * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
@@ -1491,6 +1527,211 @@ function applyBackgroundToFrame(frame: FrameNode, background?: MockupBackgroundC
         ],
       },
     ];
+    const bgGroup = figma.createFrame();
+    bgGroup.name = "Studio Backdrop Lighting";
+    bgGroup.resize(fw, fh);
+    bgGroup.fills = [];
+    bgGroup.clipsContent = true;
+    bgGroup.locked = true;
+    addStudioLightingOverlay(bgGroup, 0.12);
+    frame.insertChild(0, bgGroup);
+    return;
+  }
+
+  if (background.mode === "scene") {
+    const preset = background.scenePreset || "dark-desk";
+    const horizonY = Math.round(fh * 0.65);
+
+    const wallStart =
+      preset === "warm-wood"
+        ? "#DDD2C2"
+        : preset === "studio-sweep"
+          ? "#E9E1D5"
+          : preset === "terrazzo"
+            ? "#E8DFD3"
+            : "#1D222B";
+    const wallEnd =
+      preset === "warm-wood"
+        ? "#BEB09C"
+        : preset === "studio-sweep"
+          ? "#D0C3B1"
+          : preset === "terrazzo"
+            ? "#CEC2B0"
+            : "#0C0E13";
+
+    frame.fills = [
+      {
+        type: "GRADIENT_LINEAR",
+        gradientTransform: [
+          [0, 1, 0],
+          [-1, 0, 1],
+        ],
+        gradientStops: [
+          { position: 0, color: { ...hexToRgb(wallStart), a: 1 } },
+          { position: 1, color: { ...hexToRgb(wallEnd), a: 1 } },
+        ],
+      },
+    ];
+
+    const sceneGroup = figma.createFrame();
+    sceneGroup.name = `Studio Scene (${preset})`;
+    sceneGroup.resize(fw, fh);
+    sceneGroup.fills = [];
+    sceneGroup.clipsContent = true;
+    sceneGroup.locked = true;
+
+    // 1. Wall architectural depth details (fluted ribs or sunlit window & botanical bokeh)
+    if (preset === "studio-sweep" || preset === "dark-desk") {
+      const slatStartX = preset === "studio-sweep" ? Math.round(fw * 0.45) : 0;
+      const slatW = preset === "studio-sweep" ? 22 : 28;
+      for (let sx = slatStartX; sx < fw; sx += slatW) {
+        const rib = figma.createRectangle();
+        rib.resize(Math.max(4, slatW - 6), horizonY + 12);
+        rib.x = sx;
+        rib.y = 0;
+        const opacity = preset === "studio-sweep" ? 0.12 : 0.2;
+        rib.fills = [
+          {
+            type: "GRADIENT_LINEAR",
+            gradientTransform: [
+              [1, 0, 0],
+              [0, 1, 0],
+            ],
+            gradientStops: [
+              { position: 0, color: { r: 0, g: 0, b: 0, a: opacity } },
+              { position: 0.4, color: { r: 1, g: 0.98, b: 0.95, a: opacity * 0.45 } },
+              { position: 1, color: { r: 0, g: 0, b: 0, a: opacity * 1.1 } },
+            ],
+          },
+        ];
+        sceneGroup.appendChild(rib);
+      }
+    }
+
+    if (preset === "warm-wood" || preset === "studio-sweep" || preset === "terrazzo") {
+      // Soft out-of-focus sunlight shaft & botanical bokeh on backdrop wall
+      const sunShaft = figma.createRectangle();
+      sunShaft.name = "Sunlit Window Shaft";
+      sunShaft.resize(Math.round(fw * 0.36), Math.round(fh * 1.1));
+      sunShaft.x = Math.round(fw * 0.16);
+      sunShaft.y = -Math.round(fh * 0.1);
+      sunShaft.rotation = 22;
+      sunShaft.fills = [{ type: "SOLID", color: { r: 1, g: 0.96, b: 0.87 }, opacity: 0.32 }];
+      sunShaft.effects = [{ type: "LAYER_BLUR", blurType: "NORMAL", radius: 46, visible: true } as BlurEffect];
+      sceneGroup.appendChild(sunShaft);
+
+      const leafShadow = figma.createEllipse();
+      leafShadow.name = "Botanical Soft Shadow";
+      leafShadow.resize(Math.round(fw * 0.32), Math.round(fh * 0.24));
+      leafShadow.x = preset === "warm-wood" ? Math.round(fw * 0.54) : Math.round(fw * 0.08);
+      leafShadow.y = Math.round(fh * 0.08);
+      leafShadow.fills = [
+        {
+          type: "SOLID",
+          color: preset === "warm-wood" ? { r: 0.28, g: 0.36, b: 0.23 } : { r: 0.45, g: 0.4, b: 0.34 },
+          opacity: 0.22,
+        },
+      ];
+      leafShadow.effects = [{ type: "LAYER_BLUR", blurType: "NORMAL", radius: 40, visible: true } as BlurEffect];
+      sceneGroup.appendChild(leafShadow);
+    }
+
+    // 2. Grounded Architectural Desk / Cyclorama Surface Plane (lower 35%)
+    const deskTopHex =
+      preset === "warm-wood"
+        ? "#C59463"
+        : preset === "studio-sweep"
+          ? "#ECE4D8"
+          : preset === "terrazzo"
+            ? "#EDE6DB"
+            : "#222730";
+    const deskBotHex =
+      preset === "warm-wood"
+        ? "#8B5C34"
+        : preset === "studio-sweep"
+          ? "#D6C9B8"
+          : preset === "terrazzo"
+            ? "#D8CCBC"
+            : "#0F1218";
+
+    const deskRect = figma.createRectangle();
+    deskRect.name = "Tabletop Surface";
+    deskRect.resize(fw, fh - horizonY);
+    deskRect.x = 0;
+    deskRect.y = horizonY;
+    deskRect.fills = [
+      {
+        type: "GRADIENT_LINEAR",
+        gradientTransform: [
+          [0, 1, 0],
+          [-1, 0, 1],
+        ],
+        gradientStops: [
+          { position: 0, color: { ...hexToRgb(deskTopHex), a: 1 } },
+          { position: 1, color: { ...hexToRgb(deskBotHex), a: 1 } },
+        ],
+      },
+    ];
+    sceneGroup.appendChild(deskRect);
+
+    // Subtle oak plank joints or terrazzo stone flecks on the tabletop
+    if (preset === "warm-wood") {
+      const plankCols = 4;
+      for (let p = 1; p < plankCols; p++) {
+        const seam = figma.createRectangle();
+        seam.resize(2, fh - horizonY);
+        seam.x = Math.round((fw / plankCols) * p);
+        seam.y = horizonY;
+        seam.fills = [{ type: "SOLID", color: { r: 0.32, g: 0.19, b: 0.08 }, opacity: 0.24 }];
+        sceneGroup.appendChild(seam);
+      }
+    } else if (preset === "terrazzo") {
+      const chipHexes = ["#3D3F44", "#B67D59", "#C9B38F", "#7F8D7F", "#685546"];
+      for (let c = 0; c < 48; c++) {
+        const chip = figma.createEllipse();
+        const sz = 5 + (c % 4) * 2;
+        chip.resize(sz + (c % 3), sz);
+        chip.x = ((c * 137 + 29) % Math.max(40, fw - 24)) + 8;
+        chip.y = horizonY + 14 + ((c * 73 + 17) % Math.max(30, fh - horizonY - 24));
+        chip.fills = [{ type: "SOLID", color: hexToRgb(chipHexes[c % chipHexes.length]!), opacity: 0.62 }];
+        sceneGroup.appendChild(chip);
+      }
+    }
+
+    // Horizon ambient depth falloff + crisp tabletop front bevel highlight
+    if (preset !== "studio-sweep") {
+      const lip = figma.createRectangle();
+      lip.name = "Surface Horizon Lip";
+      lip.resize(fw, 2);
+      lip.x = 0;
+      lip.y = horizonY;
+      lip.fills = [{ type: "SOLID", color: { r: 1, g: 0.98, b: 0.94 }, opacity: preset === "dark-desk" ? 0.1 : 0.35 }];
+      sceneGroup.appendChild(lip);
+    }
+
+    const horizonAO = figma.createRectangle();
+    horizonAO.name = "Horizon Depth Shadow";
+    horizonAO.resize(fw, 44);
+    horizonAO.x = 0;
+    horizonAO.y = horizonY - 22;
+    horizonAO.fills = [
+      {
+        type: "GRADIENT_LINEAR",
+        gradientTransform: [
+          [0, 1, 0],
+          [-1, 0, 1],
+        ],
+        gradientStops: [
+          { position: 0, color: { r: 0, g: 0, b: 0, a: 0 } },
+          { position: 0.5, color: { r: 0, g: 0, b: 0, a: preset === "dark-desk" ? 0.42 : 0.14 } },
+          { position: 1, color: { r: 0, g: 0, b: 0, a: 0 } },
+        ],
+      },
+    ];
+    sceneGroup.appendChild(horizonAO);
+
+    addStudioLightingOverlay(sceneGroup, preset === "dark-desk" ? 0.12 : 0.18);
+    frame.insertChild(0, sceneGroup);
     return;
   }
 

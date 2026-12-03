@@ -16,7 +16,7 @@ import * as THREE from "three";
 export type DeviceType = "iphone" | "macbook" | "ipad";
 export type DeviceFinish = "dark-titanium" | "natural-titanium" | "silver" | "midnight-blue" | "gold";
 export type BackgroundMode = "transparent" | "solid" | "gradient" | "scene" | "image";
-export type StudioScenePreset = "dark-desk" | "warm-wood" | "studio-sweep";
+export type StudioScenePreset = "dark-desk" | "warm-wood" | "studio-sweep" | "terrazzo";
 
 export interface BackgroundConfig {
   mode: BackgroundMode;
@@ -408,44 +408,513 @@ function createFallbackScreenTexture(deviceType: DeviceType): THREE.CanvasTextur
   return tex;
 }
 
-/** Procedural wood or dark slate texture for 3D Desk Scenes */
-function createDeskSurfaceTexture(preset: StudioScenePreset): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d")!;
+/** Smooth deterministic 2D tileable value noise & FBM for organic wood, stone, and plaster PBR maps */
+function hash2d(ix: number, iy: number, period: number, seed: number): number {
+  const x = ((ix % period) + period) % period;
+  const y = ((iy % period) + period) % period;
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function tileableValueNoise(u: number, v: number, freq: number, seed: number): number {
+  const x = u * freq;
+  const y = v * freq;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hash2d(ix, iy, freq, seed);
+  const b = hash2d(ix + 1, iy, freq, seed);
+  const c = hash2d(ix, iy + 1, freq, seed);
+  const d = hash2d(ix + 1, iy + 1, freq, seed);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+
+function tileableFbm(u: number, v: number, baseFreq: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = baseFreq;
+  let norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += tileableValueNoise(u, v, freq, seed + o * 31) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return sum / Math.max(1e-6, norm);
+}
+
+interface DeskPBRMaps {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+}
+
+const DESK_PBR_CACHE: Partial<Record<StudioScenePreset, DeskPBRMaps>> = {};
+const WALL_BACKDROP_CACHE: Partial<Record<StudioScenePreset, THREE.CanvasTexture>> = {};
+const GOBO_TEX_CACHE: Partial<Record<StudioScenePreset, THREE.CanvasTexture>> = {};
+
+/** Cached photorealistic procedural PBR textures (albedo, bump, roughness) per studio preset */
+function getDeskPBRMaps(preset: StudioScenePreset): DeskPBRMaps {
+  const existing = DESK_PBR_CACHE[preset];
+  if (existing) return existing;
+
+  const size = 512;
+  const albedoC = document.createElement("canvas");
+  albedoC.width = size;
+  albedoC.height = size;
+  const aCtx = albedoC.getContext("2d")!;
+
+  const bumpC = document.createElement("canvas");
+  bumpC.width = size;
+  bumpC.height = size;
+  const bCtx = bumpC.getContext("2d")!;
+
+  const roughC = document.createElement("canvas");
+  roughC.width = size;
+  roughC.height = size;
+  const rCtx = roughC.getContext("2d")!;
+
+  const aImg = aCtx.createImageData(size, size);
+  const bImg = bCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  const ad = aImg.data;
+  const bd = bImg.data;
+  const rd = rImg.data;
+
+  const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
 
   if (preset === "warm-wood") {
-    ctx.fillStyle = "#8a5a3b";
-    ctx.fillRect(0, 0, 512, 512);
-    for (let y = 0; y < 512; y += 3) {
-      const shade = Math.sin(y * 0.08) * 14 + Math.cos(y * 0.23) * 8;
-      ctx.fillStyle = `rgba(${shade > 0 ? 255 : 30}, ${shade > 0 ? 220 : 15}, 10, ${Math.abs(shade) / 140})`;
-      ctx.fillRect(0, y, 512, 2);
+    // Multi-plank natural European honey/white oak table with organic cathedral fibers, knots & chamfered seams
+    const planks = 4;
+    const plankOffsets = [0.0, 0.37, 0.71, 0.19];
+    const plankTintR = [204, 194, 211, 188];
+    const plankTintG = [154, 144, 162, 138];
+    const plankTintB = [104, 95, 110, 91];
+
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const pFloat = u * planks;
+        const pIndex = Math.floor(pFloat) % planks;
+        const pFrac = pFloat - Math.floor(pFloat);
+        const shiftV = (v + plankOffsets[pIndex]!) % 1;
+
+        // Sharp plank join bevel groove
+        const edgeDist = Math.min(pFrac, 1 - pFrac);
+        const isSeam = edgeDist < 0.011;
+        const seamFactor = isSeam ? 0.38 + (edgeDist / 0.011) * 0.45 : edgeDist < 0.022 ? 1.04 : 1.0;
+
+        // Multi-frequency organic oak rings + elongated longitudinal grain
+        const warp = tileableFbm(u * 1.5, shiftV, 4, 3, 17 + pIndex * 11) * 0.16;
+        const ringCoord = (pFrac - 0.5) * 4.5 + warp * 8.0 + Math.sin(shiftV * Math.PI * 2 + pIndex) * 0.9;
+        const cathedral = 0.5 + 0.5 * Math.sin(ringCoord * 4.2 + tileableFbm(u * 2, shiftV, 8, 2, 41) * 3.0);
+        const fineGrain = tileableFbm(u * 24 % 1, shiftV, 6, 3, 93 + pIndex * 7);
+        const pores = tileableValueNoise((u * 48) % 1, shiftV, 32, 131 + pIndex);
+        const poreDarken = pores < 0.14 ? 0.84 : 1.0;
+
+        const blend = cathedral * 0.55 + fineGrain * 0.45;
+        const baseR = plankTintR[pIndex]! * (0.82 + blend * 0.24) * seamFactor * poreDarken;
+        const baseG = plankTintG[pIndex]! * (0.8 + blend * 0.24) * seamFactor * poreDarken;
+        const baseB = plankTintB[pIndex]! * (0.76 + blend * 0.25) * seamFactor * poreDarken;
+
+        ad[idx] = clampByte(baseR);
+        ad[idx + 1] = clampByte(baseG);
+        ad[idx + 2] = clampByte(baseB);
+        ad[idx + 3] = 255;
+
+        const bumpV = isSeam ? 35 : 138 + blend * 55 - (pores < 0.14 ? 42 : 0);
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = clampByte(bumpV);
+        bd[idx + 3] = 255;
+
+        const roughV = isSeam ? 230 : 128 + (1 - blend) * 45 + (pores < 0.14 ? 38 : 0);
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = clampByte(roughV);
+        rd[idx + 3] = 255;
+      }
     }
   } else if (preset === "studio-sweep") {
-    const g = ctx.createRadialGradient(256, 256, 30, 256, 256, 340);
-    g.addColorStop(0, "#eef2f6");
-    g.addColorStop(1, "#cbd5e1");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 512, 512);
+    // Warm architectural limestone / limewash studio plaster (subtle mineral clouding & micro-grit)
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const cloud = tileableFbm(u, v, 4, 4, 211);
+        const micro = tileableValueNoise(u, v, 48, 307);
+        const tone = 0.88 + cloud * 0.12 - micro * 0.035;
+
+        ad[idx] = clampByte(239 * tone);
+        ad[idx + 1] = clampByte(231 * tone);
+        ad[idx + 2] = clampByte(220 * tone);
+        ad[idx + 3] = 255;
+
+        const bVal = 128 + (cloud - 0.5) * 40 + (micro - 0.5) * 32;
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = clampByte(bVal);
+        bd[idx + 3] = 255;
+
+        const rVal = 208 + (1 - cloud) * 32 + micro * 12;
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = clampByte(rVal);
+        rd[idx + 3] = 255;
+      }
+    }
+  } else if (preset === "terrazzo") {
+    // Warm bone cement matrix first
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const m = tileableFbm(u, v, 6, 3, 503);
+        const grit = tileableValueNoise(u, v, 64, 521);
+        const t = 0.91 + m * 0.08 - grit * 0.03;
+
+        ad[idx] = clampByte(238 * t);
+        ad[idx + 1] = clampByte(231 * t);
+        ad[idx + 2] = clampByte(220 * t);
+        ad[idx + 3] = 255;
+
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = clampByte(126 + (grit - 0.5) * 24);
+        bd[idx + 3] = 255;
+
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = clampByte(192 + grit * 26);
+        rd[idx + 3] = 255;
+      }
+    }
   } else {
-    // Dark concrete / matte slate desk (like reference MacBook screenshot)
-    ctx.fillStyle = "#181b20";
-    ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 4500; i++) {
-      const x = (i * 73) % 512;
-      const y = (i * 139) % 512;
-      const alpha = (i % 7) * 0.008;
-      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
-      ctx.fillRect(x, y, 2, 2);
+    // Honed volcanic dark architectural slate / basalt slab with natural mineral clouds & hairline quartz veining
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const cloud = tileableFbm(u, v, 4, 4, 71);
+        const detail = tileableFbm(u, v, 16, 3, 113);
+        const veinField = Math.abs(tileableFbm(u + 0.12, v * 0.85, 3, 4, 199) - 0.5);
+        const vein = veinField < 0.016 ? (1 - veinField / 0.016) * 0.24 : 0;
+        const pit = tileableValueNoise(u, v, 48, 251) < 0.09 ? -0.08 : 0;
+
+        const lumBase = 26 + cloud * 18 + detail * 10 + vein * 65 + pit * 18;
+        ad[idx] = clampByte(lumBase * 0.98);
+        ad[idx + 1] = clampByte(lumBase * 1.03);
+        ad[idx + 2] = clampByte(lumBase * 1.13);
+        ad[idx + 3] = 255;
+
+        const bVal = 128 + (detail - 0.5) * 44 + pit * 90 - vein * 18;
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = clampByte(bVal);
+        bd[idx + 3] = 255;
+
+        const rVal = 158 + (1 - cloud) * 48 - vein * 36;
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = clampByte(rVal);
+        rd[idx + 3] = 255;
+      }
     }
   }
 
+  aCtx.putImageData(aImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  // Add crushed aggregate stone chips across terrazzo slab (+ glossy chip roughness)
+  if (preset === "terrazzo") {
+    const chipPalette = [
+      { color: "#3d3f44", r: 95 },
+      { color: "#b67d59", r: 112 },
+      { color: "#c9b38f", r: 108 },
+      { color: "#7f8d7f", r: 118 },
+      { color: "#d7cbb8", r: 105 },
+      { color: "#685546", r: 98 },
+      { color: "#f6f2eb", r: 85 },
+    ];
+    for (let i = 0; i < 420; i++) {
+      const cx = hash2d(i, 3, 997, 811) * size;
+      const cy = hash2d(i, 19, 997, 823) * size;
+      const rad = 2.5 + hash2d(i, 37, 997, 839) * 9.5;
+      const verts = 4 + (i % 3);
+      const chip = chipPalette[i % chipPalette.length]!;
+      const rot = hash2d(i, 53, 997, 857) * Math.PI * 2;
+
+      const drawWrapped = (ox: number, oy: number) => {
+        for (const [targetCtx, fill] of [
+          [aCtx, chip.color],
+          [bCtx, "#8f8f8f"],
+          [rCtx, `rgb(${chip.r},${chip.r},${chip.r})`],
+        ] as [CanvasRenderingContext2D, string][]) {
+          targetCtx.save();
+          targetCtx.translate(cx + ox, cy + oy);
+          targetCtx.rotate(rot);
+          targetCtx.fillStyle = fill;
+          targetCtx.beginPath();
+          for (let v = 0; v < verts; v++) {
+            const ang = (v / verts) * Math.PI * 2;
+            const vr = rad * (0.58 + hash2d(i * 11 + v, v, 997, 907) * 0.52);
+            const px = Math.cos(ang) * vr;
+            const py = Math.sin(ang) * vr * 0.78;
+            if (v === 0) targetCtx.moveTo(px, py);
+            else targetCtx.lineTo(px, py);
+          }
+          targetCtx.closePath();
+          targetCtx.fill();
+          targetCtx.restore();
+        }
+      };
+
+      drawWrapped(0, 0);
+      if (cx < rad * 2) drawWrapped(size, 0);
+      if (cx > size - rad * 2) drawWrapped(-size, 0);
+      if (cy < rad * 2) drawWrapped(0, size);
+      if (cy > size - rad * 2) drawWrapped(0, -size);
+    }
+  }
+
+  const finalize = (c: HTMLCanvasElement, isColor: boolean) => {
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 8;
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const bundle: DeskPBRMaps = {
+    map: finalize(albedoC, true),
+    bumpMap: finalize(bumpC, false),
+    roughnessMap: finalize(roughC, false),
+  };
+  DESK_PBR_CACHE[preset] = bundle;
+  return bundle;
+}
+
+/** Cached out-of-focus architectural interior & studio wall backdrop canvas texture */
+function getPhotorealWallTexture(preset: StudioScenePreset): THREE.CanvasTexture {
+  const existing = WALL_BACKDROP_CACHE[preset];
+  if (existing) return existing;
+
+  const w = 1024;
+  const h = 768;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+
+  if (preset === "warm-wood") {
+    // Sunlit warm linen interior plaster wall + soft bokeh greenery & warm window light shaft
+    const base = ctx.createLinearGradient(0, 0, w, h);
+    base.addColorStop(0, "#c8beb0");
+    base.addColorStop(0.45, "#dfd5c5");
+    base.addColorStop(1, "#a89882");
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle sunlit plaster bounce
+    const glow = ctx.createRadialGradient(w * 0.62, h * 0.25, 40, w * 0.62, h * 0.25, 580);
+    glow.addColorStop(0, "rgba(255, 245, 224, 0.72)");
+    glow.addColorStop(0.55, "rgba(245, 228, 200, 0.25)");
+    glow.addColorStop(1, "rgba(180, 160, 138, 0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Out-of-focus indoor room ambiance: botanical leaves + chair/wood bokeh
+    ctx.save();
+    ctx.filter = "blur(22px)";
+    ctx.fillStyle = "rgba(74, 96, 62, 0.42)";
+    ctx.beginPath();
+    ctx.ellipse(w * 0.56, h * 0.14, 150, 95, -0.35, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.64, h * 0.22, 120, 75, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(178, 120, 62, 0.34)";
+    ctx.beginPath();
+    ctx.roundRect(w * 0.18, h * 0.32, 170, 260, 48);
+    ctx.fill();
+
+    // Diagonal sunlit window mullion shafts on wall
+    ctx.fillStyle = "rgba(255, 244, 218, 0.45)";
+    for (let s = 0; s < 3; s++) {
+      ctx.beginPath();
+      ctx.moveTo(w * (0.28 + s * 0.16), 0);
+      ctx.lineTo(w * (0.37 + s * 0.16), 0);
+      ctx.lineTo(w * (0.19 + s * 0.16), h);
+      ctx.lineTo(w * (0.1 + s * 0.16), h);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (preset === "studio-sweep") {
+    // Warm sand/linen architectural studio with fluted slat panel on right + warm daylight wash
+    const wallGrad = ctx.createLinearGradient(0, 0, w, h);
+    wallGrad.addColorStop(0, "#d8cec0");
+    wallGrad.addColorStop(0.5, "#e7dfd3");
+    wallGrad.addColorStop(1, "#cbbda9");
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Fluted vertical architectural paneling fading in across right 52%
+    ctx.save();
+    ctx.filter = "blur(2.5px)";
+    const startX = Math.round(w * 0.46);
+    const ribW = 24;
+    for (let x = startX; x < w; x += ribW) {
+      const fade = Math.min(1, (x - startX) / 90);
+      const rg = ctx.createLinearGradient(x, 0, x + ribW, 0);
+      rg.addColorStop(0, `rgba(115, 96, 75, ${0.28 * fade})`);
+      rg.addColorStop(0.28, `rgba(222, 210, 194, ${0.38 * fade})`);
+      rg.addColorStop(0.75, `rgba(196, 180, 160, ${0.24 * fade})`);
+      rg.addColorStop(1, `rgba(98, 80, 62, ${0.34 * fade})`);
+      ctx.fillStyle = rg;
+      ctx.fillRect(x, 0, ribW, h);
+    }
+    ctx.restore();
+
+    // Soft window keylight shaft across wall
+    ctx.save();
+    ctx.filter = "blur(18px)";
+    const keyWash = ctx.createRadialGradient(w * 0.34, h * 0.32, 30, w * 0.34, h * 0.32, 460);
+    keyWash.addColorStop(0, "rgba(255, 250, 240, 0.65)");
+    keyWash.addColorStop(1, "rgba(255, 250, 240, 0)");
+    ctx.fillStyle = keyWash;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (preset === "terrazzo") {
+    // Warm sunlit gallery plaster backdrop with subtle blurred botanical silhouette
+    const wall = ctx.createLinearGradient(0, 0, w, h);
+    wall.addColorStop(0, "#e2d9cb");
+    wall.addColorStop(0.55, "#ece5da");
+    wall.addColorStop(1, "#cfc3b2");
+    ctx.fillStyle = wall;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.filter = "blur(20px)";
+    const sun = ctx.createRadialGradient(w * 0.3, h * 0.25, 40, w * 0.3, h * 0.25, 520);
+    sun.addColorStop(0, "rgba(255, 249, 238, 0.72)");
+    sun.addColorStop(1, "rgba(255, 249, 238, 0)");
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle shadowed palm/ficus foliage silhouette on left wall
+    ctx.fillStyle = "rgba(130, 118, 102, 0.26)";
+    for (let k = 0; k < 5; k++) {
+      ctx.beginPath();
+      ctx.ellipse(w * 0.16 + k * 42, h * (0.28 + (k % 2) * 0.1), 85, 24, -0.5 + k * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else {
+    // Dark Slate Studio: moody charcoal concrete & vertical fluted acoustic slats with keylight glow
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "#1d222b");
+    bg.addColorStop(0.55, "#11141a");
+    bg.addColorStop(1, "#090b0f");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.filter = "blur(3px)";
+    const slatW = 28;
+    for (let x = 0; x < w; x += slatW) {
+      const sg = ctx.createLinearGradient(x, 0, x + slatW, 0);
+      sg.addColorStop(0, "rgba(0,0,0,0.42)");
+      sg.addColorStop(0.35, "rgba(56,64,78,0.22)");
+      sg.addColorStop(1, "rgba(0,0,0,0.36)");
+      ctx.fillStyle = sg;
+      ctx.fillRect(x, 0, slatW, h);
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.filter = "blur(24px)";
+    const rimWash = ctx.createRadialGradient(w * 0.5, h * 0.42, 30, w * 0.5, h * 0.42, 460);
+    rimWash.addColorStop(0, "rgba(120, 148, 192, 0.28)");
+    rimWash.addColorStop(0.6, "rgba(255, 224, 188, 0.08)");
+    rimWash.addColorStop(1, "rgba(10, 12, 16, 0)");
+    ctx.fillStyle = rimWash;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  // Subtle photographic film micro-grain so gradients have zero digital banding
+  ctx.fillStyle = "rgba(255, 255, 255, 0.015)";
+  for (let i = 0; i < 3200; i++) {
+    const px = Math.round(hash2d(i, 7, 1021, 919) * w);
+    const py = Math.round(hash2d(i, 23, 1021, 929) * h);
+    ctx.fillRect(px, py, 2, 2);
+  }
+
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  WALL_BACKDROP_CACHE[preset] = tex;
+  return tex;
+}
+
+/** Cached blurred window-frame + botanical leaf gobo SpotLight projection texture */
+function getWindowLeafGoboTexture(preset: StudioScenePreset): THREE.CanvasTexture {
+  const existing = GOBO_TEX_CACHE[preset];
+  if (existing) return existing;
+
+  const size = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.filter = "blur(14px)";
+
+  if (preset === "dark-desk") {
+    // Crisp commercial studio softbox beam across desk & backdrop
+    const g = ctx.createRadialGradient(size * 0.5, size * 0.5, 20, size * 0.5, size * 0.5, size * 0.46);
+    g.addColorStop(0, "rgba(255, 255, 255, 1)");
+    g.addColorStop(0.6, "rgba(210, 225, 255, 0.55)");
+    g.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  } else {
+    // Sunlit window opening with angled panes & soft blurred botanical leaves
+    const win = ctx.createRadialGradient(size * 0.5, size * 0.5, 40, size * 0.5, size * 0.5, size * 0.48);
+    win.addColorStop(0, "rgba(255, 248, 232, 0.96)");
+    win.addColorStop(0.75, "rgba(255, 240, 212, 0.72)");
+    win.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = win;
+    ctx.fillRect(0, 0, size, size);
+
+    // Soft window mullion shadows
+    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.save();
+    ctx.translate(size / 2, size / 2);
+    ctx.rotate(-0.35);
+    ctx.fillRect(-size / 2, -10, size, 20);
+    ctx.fillRect(-10, -size / 2, 20, size);
+    ctx.restore();
+
+    // Organic leaf shadow silhouettes
+    ctx.fillStyle = "rgba(0, 0, 0, 0.68)";
+    const leafCoords = [
+      [145, 165, 62, 22, -0.5],
+      [185, 225, 70, 24, 0.25],
+      [350, 140, 68, 22, 0.65],
+      [365, 215, 58, 20, -0.35],
+      [255, 355, 74, 24, 0.15],
+    ];
+    for (const [lx, ly, rx, ry, rot] of leafCoords) {
+      ctx.beginPath();
+      ctx.ellipse(lx!, ly!, rx!, ry!, rot!, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  GOBO_TEX_CACHE[preset] = tex;
   return tex;
 }
 
@@ -1359,6 +1828,9 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
   const rootDevicePivotRef = useRef<THREE.Group | null>(null);
   const shadowPlaneRef = useRef<THREE.Mesh | null>(null);
   const deskGroupRef = useRef<THREE.Group | null>(null);
+  const goboLightRef = useRef<THREE.SpotLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
   const screenTexRef = useRef<THREE.Texture | null>(null);
   const screenMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const glareTexRef = useRef<THREE.Texture | null>(null);
@@ -1389,7 +1861,9 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setClearColor(0x000000, 0);
 
     container.innerHTML = "";
@@ -1404,13 +1878,34 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     const camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 100);
     camera.position.set(0, 0.15, 7.2);
 
-    // Four-point commercial hardware studio lighting
+    // Four-point commercial hardware studio lighting + directional shadow caster
     const hemi = new THREE.HemisphereLight(0xf8fafc, 0x161c26, 0.9);
     scene.add(hemi);
+    hemiLightRef.current = hemi;
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.05);
-    keyLight.position.set(4.5, 6.8, 5.8);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.0);
+    keyLight.position.set(4.6, 6.8, 5.4);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.left = -4.6;
+    keyLight.shadow.camera.right = 4.6;
+    keyLight.shadow.camera.top = 4.6;
+    keyLight.shadow.camera.bottom = -4.6;
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 24;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.016;
+    keyLight.shadow.radius = 4;
     scene.add(keyLight);
+    keyLightRef.current = keyLight;
+
+    // Optional sunlit window / botanical leaf gobo SpotLight for realistic Studio / Desk scenes
+    const goboLight = new THREE.SpotLight(0xfff3de, 0, 28, Math.PI * 0.36, 0.82, 0.85);
+    goboLight.position.set(5.4, 6.4, 4.8);
+    goboLight.target.position.set(0, -0.4, -1.4);
+    scene.add(goboLight);
+    scene.add(goboLight.target);
+    goboLightRef.current = goboLight;
 
     const fillLight = new THREE.DirectionalLight(0xa5c8ff, 0.85);
     fillLight.position.set(-5.2, 2.8, 3.2);
@@ -1583,6 +2078,18 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       built = build3DIPad(deviceFinish, screenMat, glareMat, srcAspect, metalRoughRef.current);
     }
 
+    // Enable crisp soft cast shadows for every opaque hardware part across all devices
+    built.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const mat = mesh.material;
+        const isTransparent = !Array.isArray(mat) && (mat as THREE.Material).transparent;
+        const isScreenOrGlare = mat === screenMat || mat === glareMat || isTransparent;
+        mesh.castShadow = !isScreenOrGlare;
+        mesh.receiveShadow = !isScreenOrGlare;
+      }
+    });
+
     pivot.add(built.group);
     screenSizeRef.current = { w: built.screenW, h: built.screenH };
     pivot.userData.bottomY = built.bottomY;
@@ -1607,6 +2114,9 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     const pivot = rootDevicePivotRef.current;
     const shadowPlane = shadowPlaneRef.current;
     const deskGroup = deskGroupRef.current;
+    const goboLight = goboLightRef.current;
+    const keyLight = keyLightRef.current;
+    const hemi = hemiLightRef.current;
     if (!scene || !camera || !pivot || !shadowPlane || !deskGroup) return;
 
     // 1. Update Orientation, Camera & Elevation
@@ -1627,13 +2137,17 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     }
 
     if (background.mode === "scene") {
-      // Device rests cleanly on the 3D desk (MacBook flat, iPhone/iPad slightly leaning back)
-      const restPitch = deviceType === "macbook" ? 0 : -0.18;
+      // Device rests cleanly on the 3D surface (MacBook flat, iPhone/iPad slightly leaning back)
+      const restPitch = deviceType === "macbook" ? 0 : -0.17;
       pivot.rotation.order = "YXZ";
       pivot.rotation.set(restPitch, 0, rollRad);
+      pivot.position.set(0, 0, 0);
+      pivot.updateMatrixWorld(true);
+      const restingBox = new THREE.Box3().setFromObject(pivot);
+      const trueBottomY = Number.isFinite(restingBox.min.y) ? restingBox.min.y : rawBottomY;
       pivot.position.set(0, elevOffset, 0);
 
-      const bottomY = rawBottomY - 0.04;
+      const bottomY = trueBottomY - 0.004;
 
       // Orbit camera cleanly above the desk surface
       const camElevAngle = Math.max(0.08, Math.min(1.15, 0.24 - pitchRad * 0.75));
@@ -1646,35 +2160,199 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       );
       camera.lookAt(0, elevOffset * 0.4, 0);
 
-      const shadowScale = deviceType === "macbook" ? 1.55 : deviceType === "ipad" ? 1.15 : 0.85;
+      // Soft contact AO shadow tightly beneath grounded hardware
+      const shadowScale = deviceType === "macbook" ? 1.52 : deviceType === "ipad" ? 1.12 : 0.82;
       const elevSpread = 1 + (elevation / 60) * 0.35;
-      shadowPlane.position.set(0, bottomY + 0.01, 0);
+      shadowPlane.position.set(0, bottomY + 0.004, 0);
       shadowPlane.scale.set(shadowScale * elevSpread, shadowScale * elevSpread, 1);
       const sMat = shadowPlane.material as THREE.MeshBasicMaterial;
-      sMat.opacity = (shadowDepth / 100) * (1 - (elevation / 60) * 0.3) * 0.9;
+      sMat.opacity = (shadowDepth / 100) * (1 - (elevation / 60) * 0.3) * 0.65;
       shadowPlane.visible = shadowDepth > 0;
 
-      // 3D Desk Surface plane
-      const deskTex = createDeskSurfaceTexture(background.scenePreset);
-      deskTex.repeat.set(3, 3);
-      const deskGeo = new THREE.CircleGeometry(18, 48);
-      deskGeo.rotateX(-Math.PI / 2);
-      const deskMat = new THREE.MeshStandardMaterial({
-        map: deskTex,
-        roughness: background.scenePreset === "studio-sweep" ? 0.9 : 0.72,
-        metalness: 0.06,
-      });
-      const deskMesh = new THREE.Mesh(deskGeo, deskMat);
-      deskMesh.position.set(0, bottomY, 0);
-      deskGroup.add(deskMesh);
+      const preset = background.scenePreset;
+      const pbr = getDeskPBRMaps(preset);
+      const wallTex = getPhotorealWallTexture(preset);
+      const goboTex = getWindowLeafGoboTexture(preset);
 
-      const wallColor =
-        background.scenePreset === "warm-wood"
-          ? 0x2c221c
-          : background.scenePreset === "studio-sweep"
-            ? 0xe2e8f0
-            : 0x090b10;
-      scene.background = new THREE.Color(wallColor);
+      // Configure atmospheric studio lighting, sunbeam gobos, and depth fog per preset
+      if (hemi) {
+        if (preset === "warm-wood") {
+          hemi.color.setHex(0xfff6e8);
+          hemi.groundColor.setHex(0x6e4e34);
+          hemi.intensity = 1.05;
+        } else if (preset === "studio-sweep") {
+          hemi.color.setHex(0xfffaf2);
+          hemi.groundColor.setHex(0x9d8f7d);
+          hemi.intensity = 1.15;
+        } else if (preset === "terrazzo") {
+          hemi.color.setHex(0xfff9f0);
+          hemi.groundColor.setHex(0x8e8273);
+          hemi.intensity = 1.12;
+        } else {
+          hemi.color.setHex(0xd8e2f0);
+          hemi.groundColor.setHex(0x10131a);
+          hemi.intensity = 0.82;
+        }
+      }
+      if (keyLight) {
+        keyLight.color.setHex(preset === "dark-desk" ? 0xf8fafc : 0xfff7ea);
+        keyLight.intensity = preset === "dark-desk" ? 1.85 : 1.75;
+      }
+      if (goboLight) {
+        goboLight.map = goboTex;
+        goboLight.color.setHex(preset === "dark-desk" ? 0xdce7f8 : 0xfff0d4);
+        goboLight.intensity = preset === "dark-desk" ? 18 : preset === "warm-wood" ? 28 : 22;
+      }
+
+      if (preset === "studio-sweep") {
+        // Seamless curved 3D Studio Cyclorama (smooth flat floor sweeping seamlessly up into vertical backdrop wall)
+        const widthSegs = 1;
+        const sweepW = 24;
+        const floorFront = 7.5;
+        const curveStartZ = -2.2;
+        const curveR = 2.6;
+        const wallTopY = 7.5;
+
+        const profile: Array<{ y: number; z: number; v: number }> = [
+          { y: 0, z: floorFront, v: 0 },
+          { y: 0, z: curveStartZ, v: 0.42 },
+        ];
+        for (let s = 1; s <= 12; s++) {
+          const ang = (s / 12) * (Math.PI / 2);
+          profile.push({
+            y: curveR * (1 - Math.cos(ang)),
+            z: curveStartZ - curveR * Math.sin(ang),
+            v: 0.42 + (s / 12) * 0.2,
+          });
+        }
+        profile.push({ y: wallTopY, z: curveStartZ - curveR, v: 1.0 });
+
+        const positions: number[] = [];
+        const uvs: number[] = [];
+        const indices: number[] = [];
+        const halfW = sweepW / 2;
+        for (let row = 0; row < profile.length; row++) {
+          const pt = profile[row]!;
+          for (let col = 0; col <= widthSegs; col++) {
+            const u = col / widthSegs;
+            positions.push(-halfW + u * sweepW, pt.y, pt.z);
+            uvs.push(u * 2.2, pt.v * 2.2);
+          }
+        }
+        for (let row = 0; row < profile.length - 1; row++) {
+          const r0 = row * (widthSegs + 1);
+          const r1 = (row + 1) * (widthSegs + 1);
+          indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+        }
+        const cycGeo = new THREE.BufferGeometry();
+        cycGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+        cycGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+        cycGeo.setIndex(indices);
+        cycGeo.computeVertexNormals();
+
+        const cycMat = new THREE.MeshStandardMaterial({
+          map: pbr.map,
+          bumpMap: pbr.bumpMap,
+          bumpScale: 0.008,
+          roughnessMap: pbr.roughnessMap,
+          roughness: 0.88,
+          metalness: 0.02,
+          envMapIntensity: 0.35,
+        });
+        const cycMesh = new THREE.Mesh(cycGeo, cycMat);
+        cycMesh.position.set(0, bottomY, 0);
+        cycMesh.rotation.y = camYawAngle * 0.65;
+        cycMesh.receiveShadow = true;
+        deskGroup.add(cycMesh);
+
+        // Soft architectural fluted side accent wall behind sweep
+        const backdropMat = new THREE.MeshStandardMaterial({
+          map: wallTex,
+          roughness: 0.94,
+          metalness: 0.0,
+          transparent: true,
+          opacity: 0.42,
+          envMapIntensity: 0.2,
+        });
+        const accentPlane = new THREE.Mesh(new THREE.PlaneGeometry(24, 10), backdropMat);
+        accentPlane.position.set(0, bottomY + 4.4, -4.7);
+        accentPlane.rotation.y = camYawAngle * 0.65;
+        accentPlane.receiveShadow = true;
+        deskGroup.add(accentPlane);
+
+        scene.fog = new THREE.FogExp2(0xddd3c5, 0.025);
+        scene.background = wallTex;
+      } else {
+        // Real thick beveled architectural table slab (never a flat paper-thin disc)
+        const slabW = 14;
+        const slabD = 9.5;
+        const slabThick = 0.22;
+        const slabShape = createRoundedRectShape(slabW, slabD, 0.24);
+        const deskGeo = new THREE.ExtrudeGeometry(slabShape, {
+          depth: slabThick,
+          bevelEnabled: true,
+          bevelThickness: 0.028,
+          bevelSize: 0.028,
+          bevelSegments: 4,
+          curveSegments: 8,
+        });
+        deskGeo.rotateX(-Math.PI / 2);
+        deskGeo.translate(0, -(slabThick + 0.028), 0);
+
+        // Scale world-unit ExtrudeGeometry UVs cleanly so wood planks / stone / terrazzo tile naturally
+        const uvAttr = deskGeo.attributes.uv;
+        if (uvAttr) {
+          const uvScale = preset === "warm-wood" ? 0.19 : 0.24;
+          for (let i = 0; i < uvAttr.count; i++) {
+            uvAttr.setXY(i, uvAttr.getX(i) * uvScale, uvAttr.getY(i) * uvScale);
+          }
+          uvAttr.needsUpdate = true;
+        }
+
+        const deskMat = new THREE.MeshStandardMaterial({
+          map: pbr.map,
+          bumpMap: pbr.bumpMap,
+          bumpScale: preset === "warm-wood" ? 0.016 : preset === "terrazzo" ? 0.008 : 0.012,
+          roughnessMap: pbr.roughnessMap,
+          roughness: preset === "warm-wood" ? 0.62 : preset === "terrazzo" ? 0.68 : 0.74,
+          metalness: 0.03,
+          envMapIntensity: preset === "dark-desk" ? 0.55 : 0.4,
+        });
+        const deskMesh = new THREE.Mesh(deskGeo, deskMat);
+        deskMesh.position.set(0, bottomY, -1.2);
+        deskMesh.rotation.y = camYawAngle * 0.25;
+        deskMesh.receiveShadow = true;
+        deskGroup.add(deskMesh);
+
+        // Curved out-of-focus architectural room/studio backdrop arc behind desk receiving soft shadows & gobos
+        const wallArcGeo = new THREE.CylinderGeometry(
+          11.5,
+          11.5,
+          11,
+          48,
+          1,
+          true,
+          Math.PI * 0.55,
+          Math.PI * 0.9
+        );
+        const wallArcMat = new THREE.MeshStandardMaterial({
+          map: wallTex,
+          roughness: 0.94,
+          metalness: 0.0,
+          side: THREE.BackSide,
+          envMapIntensity: 0.22,
+        });
+        const wallArcMesh = new THREE.Mesh(wallArcGeo, wallArcMat);
+        wallArcMesh.position.set(0, bottomY + 3.4, 0.5);
+        wallArcMesh.rotation.y = camYawAngle;
+        wallArcMesh.receiveShadow = true;
+        deskGroup.add(wallArcMesh);
+
+        const fogHex =
+          preset === "warm-wood" ? 0xd2c4b2 : preset === "terrazzo" ? 0xe0d6c8 : 0x0b0e14;
+        scene.fog = new THREE.FogExp2(fogHex, preset === "dark-desk" ? 0.044 : 0.028);
+        scene.background = wallTex;
+      }
     } else {
       // Free 360-degree floating 3D object transform
       pivot.rotation.order = "YXZ";
@@ -1693,6 +2371,19 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       sMat.opacity = (shadowDepth / 100) * (1 - (elevation / 60) * 0.35) * 0.85;
       shadowPlane.visible = shadowDepth > 0;
 
+      if (hemi) {
+        hemi.color.setHex(0xf8fafc);
+        hemi.groundColor.setHex(0x161c26);
+        hemi.intensity = 0.9;
+      }
+      if (keyLight) {
+        keyLight.color.setHex(0xffffff);
+        keyLight.intensity = 2.05;
+      }
+      if (goboLight) {
+        goboLight.intensity = 0;
+      }
+      scene.fog = null;
       scene.background = null; // Background CSS / Offscreen canvas draws solid, gradient, image, or alpha
     }
 
@@ -1742,9 +2433,39 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       compCanvas.height = exportH;
       const ctx = compCanvas.getContext("2d")!;
 
+      const drawStudioPaperLighting = () => {
+        const keyWash = ctx.createRadialGradient(
+          exportW * 0.62,
+          exportH * 0.24,
+          exportW * 0.04,
+          exportW * 0.62,
+          exportH * 0.24,
+          exportW * 0.72
+        );
+        keyWash.addColorStop(0, "rgba(255, 250, 242, 0.14)");
+        keyWash.addColorStop(0.55, "rgba(255, 255, 255, 0.04)");
+        keyWash.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = keyWash;
+        ctx.fillRect(0, 0, exportW, exportH);
+
+        const vig = ctx.createRadialGradient(
+          exportW * 0.5,
+          exportH * 0.48,
+          exportW * 0.26,
+          exportW * 0.5,
+          exportH * 0.48,
+          Math.hypot(exportW, exportH) * 0.6
+        );
+        vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+        vig.addColorStop(1, "rgba(0, 0, 0, 0.22)");
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, exportW, exportH);
+      };
+
       if (background.mode === "solid") {
         ctx.fillStyle = background.solidColor || "#0F172A";
         ctx.fillRect(0, 0, exportW, exportH);
+        drawStudioPaperLighting();
       } else if (background.mode === "gradient") {
         const angleRad = ((background.gradientAngle || 135) * Math.PI) / 180;
         const cx = exportW / 2;
@@ -1760,6 +2481,7 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
         grad.addColorStop(1, background.gradientEnd || "#0F172A");
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, exportW, exportH);
+        drawStudioPaperLighting();
       } else if (background.mode === "image" && background.imageDataUrl) {
         await new Promise<void>((resolve) => {
           const bgImg = new Image();
@@ -1837,11 +2559,15 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
       };
     }
     if (background.mode === "solid") {
-      return { background: background.solidColor };
+      return {
+        backgroundColor: background.solidColor,
+        backgroundImage:
+          "radial-gradient(circle at 62% 24%, rgba(255,250,242,0.14) 0%, rgba(255,255,255,0.03) 45%, rgba(0,0,0,0.22) 100%)",
+      };
     }
     if (background.mode === "gradient") {
       return {
-        background: `linear-gradient(${background.gradientAngle}deg, ${background.gradientStart} 0%, ${background.gradientEnd} 100%)`,
+        backgroundImage: `radial-gradient(circle at 62% 24%, rgba(255,250,242,0.12) 0%, rgba(0,0,0,0.2) 100%), linear-gradient(${background.gradientAngle}deg, ${background.gradientStart} 0%, ${background.gradientEnd} 100%)`,
       };
     }
     if (background.mode === "image" && background.imageDataUrl) {

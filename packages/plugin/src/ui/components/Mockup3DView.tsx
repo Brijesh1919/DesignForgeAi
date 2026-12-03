@@ -382,10 +382,16 @@ export const Mockup3DView: React.FC = () => {
         backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0px",
       };
     }
-    if (background.mode === "solid") return { background: background.solidColor };
+    if (background.mode === "solid") {
+      return {
+        backgroundColor: background.solidColor,
+        backgroundImage:
+          "radial-gradient(circle at 62% 24%, rgba(255,250,242,0.14) 0%, rgba(255,255,255,0.03) 45%, rgba(0,0,0,0.22) 100%)",
+      };
+    }
     if (background.mode === "gradient") {
       return {
-        background: `linear-gradient(${background.gradientAngle}deg, ${background.gradientStart} 0%, ${background.gradientEnd} 100%)`,
+        backgroundImage: `radial-gradient(circle at 62% 24%, rgba(255,250,242,0.12) 0%, rgba(0,0,0,0.2) 100%), linear-gradient(${background.gradientAngle}deg, ${background.gradientStart} 0%, ${background.gradientEnd} 100%)`,
       };
     }
     if (background.mode === "image" && background.imageDataUrl) {
@@ -396,12 +402,51 @@ export const Mockup3DView: React.FC = () => {
       };
     }
     if (background.scenePreset === "warm-wood") {
-      return { background: "linear-gradient(180deg, #4A3423 0%, #24170F 100%)" };
+      return {
+        backgroundColor: "#CBBCA8",
+        backgroundImage: [
+          "linear-gradient(122deg, rgba(255,244,218,0) 24%, rgba(255,246,225,0.36) 33%, rgba(255,244,218,0) 42%, rgba(255,246,225,0.26) 50%, rgba(255,244,218,0) 58%)",
+          "radial-gradient(circle at 64% 24%, rgba(255,248,232,0.45) 0%, rgba(255,248,232,0) 55%)",
+          "linear-gradient(180deg, rgba(0,0,0,0) 63%, rgba(36,22,12,0.36) 64.5%, rgba(0,0,0,0) 70%)",
+          "repeating-linear-gradient(90deg, rgba(96,58,28,0.14) 0px, rgba(96,58,28,0.14) 2px, transparent 2px, transparent 140px)",
+          "linear-gradient(180deg, #D9CEBE 0%, #BEB09D 64%, #B88758 64.6%, #8C5E35 100%)",
+        ].join(", "),
+      };
     }
     if (background.scenePreset === "studio-sweep") {
-      return { background: "linear-gradient(180deg, #F1F5F9 0%, #CBD5E1 100%)" };
+      return {
+        backgroundColor: "#E5DDD0",
+        backgroundImage: [
+          "radial-gradient(circle at 34% 28%, rgba(255,251,244,0.62) 0%, rgba(255,251,244,0) 54%)",
+          "repeating-linear-gradient(90deg, transparent 0px, transparent 48%, rgba(120,102,82,0.14) 48%, rgba(226,214,198,0.18) calc(48% + 10px), rgba(105,86,66,0.18) calc(48% + 18px))",
+          "linear-gradient(180deg, rgba(0,0,0,0) 60%, rgba(112,96,78,0.12) 66%, rgba(255,255,255,0) 78%)",
+          "linear-gradient(180deg, #E7DFD2 0%, #D2C5B4 64%, #EBE3D7 68%, #D8CBB9 100%)",
+        ].join(", "),
+      };
     }
-    return { background: "linear-gradient(180deg, #1E222B 0%, #090B10 100%)" };
+    if (background.scenePreset === "terrazzo") {
+      return {
+        backgroundColor: "#ECE5DA",
+        backgroundImage: [
+          "radial-gradient(circle at 28% 24%, rgba(255,249,238,0.68) 0%, rgba(255,249,238,0) 52%)",
+          "radial-gradient(circle at 22% 76%, rgba(182,125,89,0.55) 2px, transparent 3px)",
+          "radial-gradient(circle at 68% 82%, rgba(61,63,68,0.5) 2.5px, transparent 3.5px)",
+          "radial-gradient(circle at 46% 90%, rgba(127,141,127,0.55) 2px, transparent 3px)",
+          "linear-gradient(180deg, rgba(0,0,0,0) 63.5%, rgba(84,72,58,0.22) 64.5%, rgba(0,0,0,0) 70%)",
+          "linear-gradient(180deg, #E6DDD0 0%, #CFC3B1 64%, #EDE6DB 64.5%, #DDD2C3 100%)",
+        ].join(", "),
+        backgroundSize: "100% 100%, 44px 44px, 56px 56px, 38px 38px, 100% 100%, 100% 100%",
+      };
+    }
+    return {
+      backgroundColor: "#0B0E14",
+      backgroundImage: [
+        "radial-gradient(ellipse at 50% 34%, rgba(135,165,210,0.22) 0%, rgba(135,165,210,0) 56%)",
+        "repeating-linear-gradient(90deg, rgba(255,255,255,0.025) 0px, rgba(0,0,0,0.22) 12px, rgba(255,255,255,0.02) 24px)",
+        "linear-gradient(180deg, rgba(0,0,0,0) 63%, rgba(255,255,255,0.08) 64.2%, rgba(0,0,0,0.5) 66%, rgba(0,0,0,0) 74%)",
+        "linear-gradient(180deg, #1E232D 0%, #0E1117 64%, #20252E 64.5%, #0D1016 100%)",
+      ].join(", "),
+    };
   };
 
   const shadowAlpha = shadowDepth / 100;
@@ -961,19 +1006,20 @@ export const Mockup3DView: React.FC = () => {
           )}
 
           {background.mode === "scene" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "5px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
               {(
                 [
-                  { id: "dark-desk", label: "🌑 Slate Desk" },
+                  { id: "dark-desk", label: "🌑 Slate Stone" },
                   { id: "warm-wood", label: "🪵 Oak Table" },
                   { id: "studio-sweep", label: "☀️ Light Studio" },
+                  { id: "terrazzo", label: "🪨 Terrazzo" },
                 ] as { id: StudioScenePreset; label: string }[]
               ).map((sp) => (
                 <button
                   key={sp.id}
                   onClick={() => setBackground((prev) => ({ ...prev, scenePreset: sp.id }))}
                   style={{
-                    padding: "5px 4px",
+                    padding: "5px 6px",
                     borderRadius: "4px",
                     fontSize: "9.5px",
                     fontWeight: 600,

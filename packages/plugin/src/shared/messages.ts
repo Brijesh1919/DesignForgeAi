@@ -248,7 +248,7 @@ export type UIToPluginMessage =
           gradientStart?: string;
           gradientEnd?: string;
           gradientAngle?: number;
-          scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep";
+          scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep" | "terrazzo";
           imageDataUrl?: string | null;
         };
       };
