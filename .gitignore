@@ -34,4 +34,5 @@ coverage/
 # Temp
 tmp/
 temp/
+scratch/
 .cache/
