@@ -97,8 +97,9 @@ export async function convertToResponsiveFrame(
       };
     }
 
-    // Check if source frame is the Posh Landing Page
     const isMobileTarget = targetWidth <= 480;
+    const isWideWebTarget = targetWidth >= 700;
+    const isMobileSource = sourceNode.width <= 560;
     const isPoshLandingPage =
       sourceNode.name.includes("Posh") ||
       (sourceNode.name.includes("Html → Body") &&
@@ -111,6 +112,8 @@ export async function convertToResponsiveFrame(
 
     if (isMobileTarget && isPoshLandingPage) {
       return await buildSmartMobileLandingPage(sourceNode, targetWidth, options);
+    } else if (isWideWebTarget && isMobileSource && mode !== "direct") {
+      return await buildSmartDesktopWebPage(sourceNode, targetWidth, options);
     } else {
       return await reflowDirectTree(sourceNode, targetWidth, options);
     }
@@ -264,9 +267,15 @@ export function formatResponsiveTextNode(
   const naturalWidth = t.width;
   const isShortLabel = (chars.length <= 30 && !chars.includes("\n")) || chars.length === 0;
 
+  // Preserve centered text alignment in vertical containers so headings stay centered cleanly
+  let isCenteredText = false;
+  try {
+    isCenteredText = t.textAlignHorizontal === "CENTER";
+  } catch { }
+
   // In horizontal rows, nav items, buttons, badges, chips, or short labels:
   // ALWAYS keep WIDTH_AND_HEIGHT (Hug contents) so text NEVER wraps letter by letter!
-  if (parentLayout === "HORIZONTAL" || isShortLabel || availableWidth < 120) {
+  if (parentLayout === "HORIZONTAL" || (isShortLabel && !isCenteredText) || availableWidth < 120) {
     try {
       t.textAutoResize = "WIDTH_AND_HEIGHT";
       t.layoutSizingHorizontal = "HUG";
@@ -278,8 +287,8 @@ export function formatResponsiveTextNode(
   // In vertical layouts:
   if (parentLayout === "VERTICAL") {
     const maxSafeW = Math.max(140, availableWidth);
-    // If the text naturally exceeds available width or is an explicit multiline paragraph:
-    if (naturalWidth > maxSafeW || chars.length > 35 || chars.includes("\n")) {
+    // If centered OR naturally exceeds available width OR multiline paragraph -> FILL width so text wraps & aligns cleanly
+    if (isCenteredText || naturalWidth > maxSafeW || chars.length > 35 || chars.includes("\n")) {
       try {
         // Set width to full available width FIRST before switching to HEIGHT resize
         t.resize(maxSafeW, t.height);
@@ -3284,6 +3293,2300 @@ function compactMobileNavbar(header: FrameNode, targetWidth: number): void {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. SMART MOBILE-TO-DESKTOP / WEB UI RECONSTRUCTOR
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function buildSmartDesktopWebPage(
+  sourceNode: FrameNode,
+  targetWidth: number = 1440,
+  options: ResponsiveConvertOptions
+): Promise<ResponsiveConvertResult> {
+  const {
+    scaleTypography = true,
+    reflowGrids = true,
+    createNewFrame = true,
+  } = options;
+
+  const isDesktop = targetWidth >= 1024;
+  const gutterX =
+    options.horizontalPadding ??
+    (targetWidth >= 1700 ? 220 : targetWidth >= 1360 ? 80 : targetWidth >= 1100 ? 56 : 32);
+  const contentWidth = Math.max(480, targetWidth - gutterX * 2);
+
+  let workingFrame: FrameNode;
+  if (createNewFrame) {
+    workingFrame = sourceNode.clone();
+    workingFrame.x = sourceNode.x + sourceNode.width + 80;
+    workingFrame.y = sourceNode.y;
+    const label = targetWidth <= 900 ? "Tablet" : "Desktop Web";
+    workingFrame.name =
+      options.targetName || `${sourceNode.name} | ${label} (${targetWidth}px)`;
+  } else {
+    workingFrame = sourceNode;
+  }
+
+  // Font loading cache for all source fonts + Inter fallbacks
+  const loadedFonts = new Set<string>();
+  const ensureFont = async (font: FontName): Promise<FontName> => {
+    const key = `${font.family}__${font.style}`;
+    if (loadedFonts.has(key)) return font;
+    try {
+      await figma.loadFontAsync(font);
+      loadedFonts.add(key);
+      return font;
+    } catch {
+      const fb: FontName = { family: "Inter", style: "Regular" };
+      if (!loadedFonts.has("Inter__Regular")) {
+        try {
+          await figma.loadFontAsync(fb);
+          loadedFonts.add("Inter__Regular");
+        } catch { }
+      }
+      return fb;
+    }
+  };
+  await ensureFont({ family: "Inter", style: "Regular" });
+  await ensureFont({ family: "Inter", style: "Medium" });
+  await ensureFont({ family: "Inter", style: "SemiBold" });
+  await ensureFont({ family: "Inter", style: "Bold" });
+
+  // Scan source theme polarity & primary typography/accent tokens
+  const getSolidColor = (n: SceneNode): RGB | null => {
+    if (!("fills" in n) || !Array.isArray(n.fills)) return null;
+    for (const f of n.fills) {
+      if (f.type === "SOLID" && f.visible !== false) return f.color;
+    }
+    return null;
+  };
+  const lum = (c: RGB) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const rootBg = getSolidColor(workingFrame);
+  const isDarkTheme = rootBg ? lum(rootBg) < 0.4 : false;
+  let primaryFontFamily = "Inter";
+  let accentColor: RGB = isDarkTheme ? { r: 1, g: 1, b: 1 } : { r: 0.06, g: 0.08, b: 0.12 };
+  const textPrimary: RGB = isDarkTheme ? { r: 0.98, g: 0.98, b: 0.99 } : { r: 0.06, g: 0.07, b: 0.1 };
+  const textMuted: RGB = isDarkTheme ? { r: 0.66, g: 0.69, b: 0.76 } : { r: 0.42, g: 0.45, b: 0.52 };
+  const hairlineColor: RGB = isDarkTheme ? { r: 0.18, g: 0.2, b: 0.25 } : { r: 0.88, g: 0.9, b: 0.93 };
+
+  const preloadAndDetect = async (node: SceneNode) => {
+    if (node.type === "TEXT") {
+      if (node.fontName !== figma.mixed) {
+        await ensureFont(node.fontName as FontName);
+        if (primaryFontFamily === "Inter" && (node.fontName as FontName).family) {
+          primaryFontFamily = (node.fontName as FontName).family;
+        }
+      }
+    } else if (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE") {
+      const nLower = (node.name || "").toLowerCase();
+      if (nLower.includes("btn") || nLower.includes("button") || nLower.includes("cta")) {
+        const bg = getSolidColor(node);
+        if (bg && ((isDarkTheme && lum(bg) > 0.4) || (!isDarkTheme && lum(bg) < 0.7))) {
+          accentColor = bg;
+        }
+      }
+      if ("children" in node) {
+        for (const c of node.children) await preloadAndDetect(c);
+      }
+    }
+  };
+  await preloadAndDetect(workingFrame);
+
+  let sectionsAdjusted = 0;
+  let textNodesScaled = 0;
+  let gridsReflowed = 0;
+
+  // Capture source alignment & centering intent BEFORE mutating or resizing frames
+  const centeredIntentMap = new WeakSet<SceneNode>();
+  const origHorizontalMap = new WeakSet<SceneNode>();
+  const captureSourceAlignmentIntent = (node: SceneNode, parentF: FrameNode | ComponentNode | null) => {
+    try {
+      if (node.type === "TEXT") {
+        const geomCentered =
+          parentF !== null &&
+          parentF.width > 0 &&
+          node.width < parentF.width * 0.88 &&
+          Math.abs((parentF.width - node.width) / 2 - node.x) <= 16;
+        if (node.textAlignHorizontal === "CENTER" || geomCentered) {
+          centeredIntentMap.add(node);
+        }
+      } else if (node.type === "FRAME" || node.type === "COMPONENT") {
+        if (node.layoutMode === "HORIZONTAL") origHorizontalMap.add(node);
+        for (const ch of node.children) captureSourceAlignmentIntent(ch, node);
+
+        // Only mark a frame centered when its direct/heading copy actually carries center intent
+        const directTxts = node.children.filter((c): c is TextNode => c.type === "TEXT");
+        if (directTxts.length >= 1) {
+          if (directTxts.every((t) => centeredIntentMap.has(t))) {
+            centeredIntentMap.add(node);
+          }
+        } else if (
+          (node.layoutMode === "VERTICAL" && node.counterAxisAlignItems === "CENTER") ||
+          (node.layoutMode === "HORIZONTAL" && node.primaryAxisAlignItems === "CENTER")
+        ) {
+          const allTxts = node.findAll((c) => c.type === "TEXT") as TextNode[];
+          if (allTxts.length > 0 && allTxts.every((t) => centeredIntentMap.has(t))) {
+            centeredIntentMap.add(node);
+          }
+        }
+      }
+    } catch { }
+  };
+  captureSourceAlignmentIntent(workingFrame, null);
+
+  // Root frame Web Auto Layout configuration
+  try {
+    workingFrame.resize(targetWidth, workingFrame.height);
+  } catch { }
+  safeSetLayoutMode(workingFrame, "VERTICAL");
+  safeSetItemSpacing(workingFrame, 0);
+  safeSetPadding(workingFrame, 0, 0, 0, 0);
+  try {
+    workingFrame.counterAxisSizingMode = "FIXED";
+    workingFrame.primaryAxisSizingMode = "AUTO";
+    workingFrame.clipsContent = true;
+  } catch { }
+
+  // Helper to visually sort freeform containers & unlock absolute positioning
+  const normalizeFreeformContainers = (node: SceneNode, depth: number) => {
+    if (depth > 8) return;
+    if (node.type !== "FRAME" && node.type !== "COMPONENT") return;
+    const f = node as FrameNode;
+    try {
+      if ("layoutPositioning" in f && (f as any).layoutPositioning === "ABSOLUTE" && f !== workingFrame) {
+        const parentF = f.parent as FrameNode | null;
+        const isFullBg = parentF && f.width >= parentF.width * 0.9 && f.height >= parentF.height * 0.9;
+        if (!isFullBg) (f as any).layoutPositioning = "AUTO";
+      }
+    } catch { }
+
+    if (f.children && f.children.length > 0) {
+      if (f.layoutMode === "NONE") {
+        const hasBgImg = f.children.some(
+          (c) =>
+            "fills" in c &&
+            Array.isArray((c as any).fills) &&
+            (c as any).fills.some((fl: any) => fl.type === "IMAGE" && fl.visible !== false) &&
+            c.width >= f.width * 0.85 &&
+            c.height >= f.height * 0.85
+        );
+        if (!hasBgImg && f.children.length > 1) {
+          const sorted = [...f.children].sort((a, b) =>
+            Math.abs(a.y - b.y) <= 12 ? a.x - b.x : a.y - b.y
+          );
+          sorted.forEach((ch, idx) => {
+            try { f.insertChild(idx, ch); } catch { }
+          });
+          const ys = sorted.map((s) => s.y);
+          const sameBand = Math.max(...ys) - Math.min(...ys) <= 14 && sorted.length <= 6;
+          safeSetLayoutMode(f, sameBand ? "HORIZONTAL" : "VERTICAL");
+          if (sameBand) {
+            safeSetCounterAlign(f, "CENTER");
+            safeSetItemSpacing(f, 12);
+          } else {
+            safeSetItemSpacing(f, 12);
+          }
+        }
+      }
+      for (const ch of [...f.children]) {
+        normalizeFreeformContainers(ch, depth + 1);
+      }
+    }
+  };
+  normalizeFreeformContainers(workingFrame, 0);
+
+  // Unwrap single redundant mobile outer scroll wrapper if present
+  while (
+    workingFrame.children.length === 1 &&
+    workingFrame.children[0] &&
+    workingFrame.children[0].type === "FRAME" &&
+    (workingFrame.children[0] as FrameNode).children.length >= 2
+  ) {
+    const wrapper = workingFrame.children[0] as FrameNode;
+    const wBg = getSolidColor(wrapper);
+    if (wBg && !rootBg) {
+      workingFrame.fills = [{ type: "SOLID", color: wBg }];
+    }
+    const innerKids = [...wrapper.children];
+    for (const k of innerKids) workingFrame.appendChild(k);
+    wrapper.remove();
+  }
+
+  // Strip Mobile OS Chrome (Status Bar, Notch, Home Indicator) + Harvest Bottom Tab Bar
+  const isStatusBarNode = (n: SceneNode): boolean => {
+    const l = (n.name || "").toLowerCase();
+    if (l.includes("status bar") || l.includes("statusbar") || l.includes("dynamic island") || l.includes("notch")) {
+      return n.height <= 64;
+    }
+    if (n.height <= 54 && n.y < 60 && (n.type === "FRAME" || n.type === "GROUP")) {
+      const txt = "findOne" in n ? (n as FrameNode).findOne((x) => x.type === "TEXT") as TextNode | null : null;
+      if (txt && /^\d{1,2}:\d{2}$/.test((txt.characters || "").trim())) return true;
+    }
+    return false;
+  };
+
+  const isHomeIndicatorNode = (n: SceneNode): boolean => {
+    const l = (n.name || "").toLowerCase();
+    if (l.includes("home indicator") || l.includes("homebar") || l.includes("grabber")) return n.height <= 42;
+    if (n.type === "FRAME" && n.height <= 36 && n.children.length === 1) {
+      const c = n.children[0];
+      if (c && c.width >= 80 && c.width <= 180 && c.height >= 3 && c.height <= 8) return true;
+    }
+    return false;
+  };
+
+  const isBottomTabBarNode = (n: SceneNode, idx: number, total: number): boolean => {
+    if (idx < total - 2) return false;
+    const l = (n.name || "").toLowerCase();
+    if (l.includes("tab bar") || l.includes("tabbar") || l.includes("bottom nav") || l.includes("bottom bar") || l.includes("dock")) {
+      return n.height <= 110;
+    }
+    if (n.type === "FRAME" && n.height <= 88 && n.layoutMode === "HORIZONTAL" && n.children.length >= 3 && n.children.length <= 6) {
+      const texts = n.findAll((x) => x.type === "TEXT") as TextNode[];
+      if (texts.length >= 3 && texts.every((t) => (t.characters || "").length <= 16)) return true;
+    }
+    return false;
+  };
+
+  const harvestedTabLinks: string[] = [];
+  const rootChildrenSnap = [...workingFrame.children];
+  rootChildrenSnap.forEach((child, idx) => {
+    if (isStatusBarNode(child) || isHomeIndicatorNode(child)) {
+      try { child.remove(); } catch { }
+      return;
+    }
+    if (isBottomTabBarNode(child, idx, rootChildrenSnap.length)) {
+      if ("findAll" in child) {
+        const txts = (child as FrameNode).findAll((x) => x.type === "TEXT") as TextNode[];
+        for (const t of txts) {
+          const v = (t.characters || "").trim();
+          if (v && v.length <= 18 && !harvestedTabLinks.includes(v)) harvestedTabLinks.push(v);
+        }
+      }
+      try { child.remove(); } catch { }
+    }
+  });
+
+  // Helper to create web TextNode safely
+  const makeWebText = (
+    chars: string,
+    size: number,
+    weight: "Regular" | "Medium" | "SemiBold" | "Bold",
+    color: RGB
+  ): TextNode => {
+    const t = figma.createText();
+    const mappedStyle = weight === "SemiBold" ? "Semi Bold" : weight;
+    const fontCandidate: FontName =
+      loadedFonts.has(`${primaryFontFamily}__${mappedStyle}`)
+        ? { family: primaryFontFamily, style: mappedStyle }
+        : loadedFonts.has(`Inter__${mappedStyle}`)
+          ? { family: "Inter", style: mappedStyle }
+          : loadedFonts.has(`Inter__${weight}`)
+            ? { family: "Inter", style: weight }
+            : { family: "Inter", style: "Regular" };
+    try { t.fontName = fontCandidate; } catch { t.fontName = { family: "Inter", style: "Regular" }; }
+    t.characters = chars;
+    t.fontSize = size;
+    t.fills = [{ type: "SOLID", color }];
+    t.textAutoResize = "WIDTH_AND_HEIGHT";
+    return t;
+  };
+
+  // Detect & extract section nav links if needed for Desktop Navbar
+  const collectSectionTitles = (): string[] => {
+    const found: string[] = [];
+    for (const c of workingFrame.children) {
+      const l = (c.name || "").toLowerCase();
+      if (l.includes("header") || l.includes("nav") || l.includes("footer") || l.includes("announcement")) continue;
+      if ("findAll" in c) {
+        const txts = (c as FrameNode).findAll((n) => n.type === "TEXT") as TextNode[];
+        for (const t of txts) {
+          const fs = toNum(t.fontSize, 14);
+          const s = (t.characters || "").trim().replace(/\n/g, " ");
+          if (fs >= 16 && s.length >= 3 && s.length <= 24 && !/^\$|\d+%/.test(s)) {
+            const short = s.split(/\s+/).slice(0, 2).join(" ");
+            if (!found.includes(short)) found.push(short);
+            break;
+          }
+        }
+      }
+      if (found.length >= 4) break;
+    }
+    return found.length >= 2 ? found.slice(0, 4) : ["Overview", "Collection", "Features", "About"];
+  };
+
+  // Upgrade or synthesize Desktop Top Header Navbar
+  const upgradeDesktopHeader = (header: FrameNode) => {
+    sectionsAdjusted++;
+    const toRemove: SceneNode[] = [];
+    const existingNavTexts: string[] = [];
+    const looseNavNodes: SceneNode[] = [];
+    let brandNode: SceneNode | null = null;
+    let navGroupNode: FrameNode | null = null;
+    let ctaNode: FrameNode | null = null;
+
+    for (const child of [...header.children]) {
+      const cl = (child.name || "").toLowerCase();
+      if (
+        cl.includes("hamburger") ||
+        cl.includes("menu btn") ||
+        cl.includes("menu button") ||
+        cl.includes("menu-btn") ||
+        cl.includes("drawer") ||
+        (cl.includes("menu") && child.width <= 48 && child.height <= 48)
+      ) {
+        toRemove.push(child);
+        continue;
+      }
+      if (child.type === "FRAME" && (cl.includes("nav") || cl.includes("link") || cl.includes("tabs"))) {
+        child.visible = true;
+        navGroupNode = child;
+        if (child.layoutMode === "VERTICAL" || child.layoutMode === "NONE") {
+          safeSetLayoutMode(child, "HORIZONTAL");
+          safeSetCounterAlign(child, "CENTER");
+          safeSetItemSpacing(child, isDesktop ? 28 : 18);
+        }
+        child.findAll((n) => n.type === "TEXT").forEach((t) => {
+          const v = ((t as TextNode).characters || "").trim();
+          if (v) existingNavTexts.push(v);
+        });
+        continue;
+      }
+      if (child.type === "FRAME") {
+        const r = classifyResponsiveRole(child, header, workingFrame);
+        if (r === "BUTTON_CTA" || r === "BUTTON_INLINE" || cl.includes("cta") || cl.includes("book") || cl.includes("bag") || cl.includes("cart")) {
+          if (!ctaNode) ctaNode = child;
+          continue;
+        }
+      }
+      if (
+        !brandNode &&
+        (cl.includes("logo") ||
+          cl.includes("brand") ||
+          cl.includes("wordmark") ||
+          (child.type === "TEXT" && (child.characters || "").length <= 18))
+      ) {
+        brandNode = child;
+        continue;
+      }
+      if (child.type === "TEXT" && (child.characters || "").trim().length <= 18) {
+        looseNavNodes.push(child);
+      }
+    }
+    for (const r of toRemove) {
+      try { r.remove(); } catch { }
+    }
+
+    // Group loose stacked/direct nav text links into one clean HORIZONTAL nav row
+    if (!navGroupNode && looseNavNodes.length >= 2) {
+      const navRow = figma.createFrame();
+      navRow.name = "Desktop Nav Links";
+      navRow.layoutMode = "HORIZONTAL";
+      navRow.primaryAxisAlignItems = "CENTER";
+      navRow.counterAxisAlignItems = "CENTER";
+      navRow.itemSpacing = isDesktop ? 28 : 18;
+      navRow.fills = [];
+      for (const ln of looseNavNodes) {
+        navRow.appendChild(ln);
+        existingNavTexts.push((ln as TextNode).characters.trim());
+      }
+      const insertIdx = brandNode ? Math.min(header.children.length, header.children.indexOf(brandNode) + 1) : 1;
+      header.insertChild(Math.max(0, insertIdx), navRow);
+      navGroupNode = navRow;
+    }
+
+    const hasVisibleNavGroup =
+      Boolean(navGroupNode && navGroupNode.visible) ||
+      header.children.some((c) => {
+        const cl = (c.name || "").toLowerCase();
+        return c.visible && (cl.includes("nav") || cl.includes("link")) && c !== brandNode;
+      });
+
+    if (!hasVisibleNavGroup && existingNavTexts.length === 0) {
+      const navItems = harvestedTabLinks.length >= 2 ? harvestedTabLinks.slice(0, 5) : collectSectionTitles();
+      const navRow = figma.createFrame();
+      navRow.name = "Desktop Nav Links";
+      navRow.layoutMode = "HORIZONTAL";
+      navRow.primaryAxisAlignItems = "CENTER";
+      navRow.counterAxisAlignItems = "CENTER";
+      navRow.itemSpacing = isDesktop ? 28 : 18;
+      navRow.fills = [];
+      for (const lbl of navItems) {
+        navRow.appendChild(makeWebText(lbl, 13.5, "Medium", textPrimary));
+      }
+      const insertIdx = brandNode ? Math.min(header.children.length, header.children.indexOf(brandNode) + 1) : 1;
+      header.insertChild(Math.max(0, insertIdx), navRow);
+      try {
+        navRow.layoutSizingHorizontal = "HUG";
+        navRow.layoutSizingVertical = "HUG";
+      } catch { }
+    }
+
+    safeSetLayoutMode(header, "HORIZONTAL");
+    safeSetPrimaryAlign(header, "SPACE_BETWEEN");
+    safeSetCounterAlign(header, "CENTER");
+    safeSetPadding(header, 16, gutterX, 16, gutterX);
+    safeSetItemSpacing(header, 24);
+    try {
+      header.primaryAxisSizingMode = "FIXED";
+      header.counterAxisSizingMode = "FIXED";
+      header.resize(targetWidth, 72);
+      header.layoutSizingHorizontal = "FILL";
+      header.layoutSizingVertical = "FIXED";
+      header.strokes = [{ type: "SOLID", color: hairlineColor, opacity: 0.75 }];
+      header.strokeBottomWeight = 1;
+      header.strokeTopWeight = 0;
+      header.strokeLeftWeight = 0;
+      header.strokeRightWeight = 0;
+    } catch { }
+
+    for (const ch of header.children) {
+      if (ch.type === "TEXT") {
+        if (ch === brandNode && toNum(ch.fontSize, 16) < 20) {
+          try { ch.fontSize = 20; } catch { }
+        }
+        formatResponsiveTextNode(ch, "HORIZONTAL", Math.round(contentWidth * 0.4));
+      } else if (ch.type === "FRAME") {
+        if (ch.layoutMode === "NONE" || ch.layoutMode === "VERTICAL") safeSetLayoutMode(ch, "HORIZONTAL");
+        safeSetCounterAlign(ch, "CENTER");
+        if ((ch.name || "").toLowerCase().includes("nav")) safeSetItemSpacing(ch, isDesktop ? 28 : 18);
+        try {
+          ch.layoutSizingHorizontal = "HUG";
+          ch.layoutSizingVertical = "HUG";
+        } catch { }
+        for (const sub of ch.children) {
+          if (sub.type === "TEXT") formatResponsiveTextNode(sub, "HORIZONTAL", 220);
+        }
+      }
+    }
+  };
+
+  // Helper: identify card candidates vs copy vs images vs multi-card grid containers
+  const hasVisibleFrameBox = (f: FrameNode | ComponentNode | InstanceNode): boolean =>
+    (Array.isArray(f.fills) && f.fills.some((fl) => fl.visible !== false)) ||
+    (Array.isArray(f.strokes) && f.strokes.some((st) => st.visible !== false)) ||
+    toNum(f.cornerRadius, 0) >= 4;
+
+  const isFormOrInputContainer = (f: FrameNode): boolean => {
+    const l = (f.name || "").toLowerCase();
+    if (l.includes("form") || l.includes("input") || l.includes("newsletter") || l.includes("search")) return true;
+    const kidsText = f.findAll((x) => x.type === "TEXT") as TextNode[];
+    const hasEmailPlaceholder = kidsText.some((t) => /enter your email|email address|subscribe/i.test(t.characters || ""));
+    const hasInputBoxChild = f.children.some((c) => {
+      const cl = (c.name || "").toLowerCase();
+      return cl.includes("input") || cl.includes("field") || cl.includes("email");
+    });
+    return hasInputBoxChild || (hasEmailPlaceholder && f.children.length <= 3 && f.height <= 84);
+  };
+
+  const isMultiCardContainer = (f: FrameNode): boolean => {
+    const frameKids = f.children.filter((c): c is FrameNode => c.type === "FRAME" && c.height >= 72 && c.width >= 80);
+    if (frameKids.length < 2) return false;
+    const cardLikeCount = frameKids.filter((c) => {
+      if (c.children.length < 2) return false;
+      const cl = (c.name || "").toLowerCase();
+      if (cl.includes("button") || cl.includes("btn") || cl.includes("badge") || cl.includes("pill") || cl.includes("nav")) {
+        return false;
+      }
+      return hasVisibleFrameBox(c) || hasImageContent(c) || c.findAll((t) => t.type === "TEXT").length >= 2;
+    }).length;
+    return cardLikeCount >= 2;
+  };
+
+  const isCardCandidate = (n: SceneNode): boolean => {
+    if (n.type !== "FRAME" && n.type !== "COMPONENT" && n.type !== "INSTANCE") return false;
+    const f = n as FrameNode;
+    const l = (f.name || "").toLowerCase();
+    if (
+      l.includes("button") ||
+      l.includes("btn") ||
+      l.includes("badge") ||
+      l.includes("pill") ||
+      l.includes("chip") ||
+      l.includes("tab") ||
+      l.includes("nav") ||
+      l.includes("header") ||
+      l.includes("footer") ||
+      l.includes("heading") ||
+      l.includes("cta row") ||
+      l.includes("actions") ||
+      l.includes("grid") ||
+      l.includes("cards") ||
+      l.includes("items") ||
+      l.includes("products") ||
+      isFormOrInputContainer(f)
+    ) {
+      return false;
+    }
+    if (f.height < 58 || f.width < 90) return false;
+    if (isMultiCardContainer(f)) return false;
+    const hasVisualBox = hasVisibleFrameBox(f);
+    const keywordMatch = [
+      "card", "tile", "item", "product", "feature", "category", "stat",
+      "kpi", "metric", "plan", "tier", "review", "testimonial", "post", "col"
+    ].some((k) => l.includes(k));
+    const hasSubItems = f.children && f.children.length >= 2;
+    return keywordMatch || (hasVisualBox && hasSubItems);
+  };
+
+  const hasImageContent = (n: SceneNode): boolean => {
+    if ("fills" in n && Array.isArray((n as any).fills) && (n as any).fills.some((f: any) => f.type === "IMAGE" && f.visible !== false)) {
+      return true;
+    }
+    if ("findOne" in n) {
+      return (n as FrameNode).findOne(
+        (c) => "fills" in c && Array.isArray((c as any).fills) && (c as any).fills.some((f: any) => f.type === "IMAGE" && f.visible !== false)
+      ) !== null;
+    }
+    return false;
+  };
+
+  // Scale typography proportionally upward for web readability
+  const upscaleNodeTypography = async (node: SceneNode, isHeroSection: boolean) => {
+    if (!scaleTypography) return;
+    if (node.type === "TEXT") {
+      textNodesScaled++;
+      if (node.fontName !== figma.mixed) {
+        await ensureFont(node.fontName as FontName);
+      } else {
+        node.fontName = await ensureFont({ family: primaryFontFamily, style: "Regular" });
+      }
+      if (typeof node.fontSize === "number") {
+        const oldSz = node.fontSize;
+        const len = (node.characters || "").trim().length;
+        const nLower = (node.name || "").toLowerCase();
+        let newSz = oldSz;
+
+        if (isHeroSection && oldSz >= 22 && len <= 90 && !nLower.includes("btn")) {
+          newSz = isDesktop
+            ? Math.min(56, Math.max(42, Math.round(oldSz * 1.6)))
+            : Math.min(44, Math.max(32, Math.round(oldSz * 1.3)));
+          node.lineHeight = { value: Math.round(newSz * 1.12), unit: "PIXELS" };
+        } else if (oldSz >= 18 && len <= 80 && !nLower.includes("btn")) {
+          newSz = isDesktop
+            ? Math.min(36, Math.max(26, Math.round(oldSz * 1.35)))
+            : Math.min(30, Math.max(22, Math.round(oldSz * 1.2)));
+          node.lineHeight = { value: Math.round(newSz * 1.22), unit: "PIXELS" };
+        } else if (oldSz >= 14 && oldSz < 18 && len <= 60) {
+          newSz = Math.min(20, Math.max(15, Math.round(oldSz * 1.12)));
+        } else if (oldSz >= 11 && oldSz < 14 && len > 25) {
+          newSz = Math.min(16, Math.max(14, Math.round(oldSz * 1.15)));
+          node.lineHeight = { value: Math.round(newSz * 1.5), unit: "PIXELS" };
+        } else if (oldSz < 11) {
+          newSz = 11.5;
+        }
+        if (newSz !== oldSz) {
+          try { node.fontSize = newSz; } catch { }
+        }
+      }
+      return;
+    }
+    if ("children" in node) {
+      for (const ch of node.children) {
+        await upscaleNodeTypography(ch, isHeroSection);
+      }
+    }
+  };
+
+  // Enforce HORIZONTAL frame fills parent width cleanly and hugs vertical height (prevents Figma axis-swap HUG bug)
+  const lockHorizontalFullWidth = (f: FrameNode, widthHint?: number) => {
+    try {
+      f.layoutPositioning = "AUTO";
+      f.primaryAxisSizingMode = "FIXED";
+      f.counterAxisSizingMode = "AUTO";
+      if (widthHint && widthHint > 0) f.resize(widthHint, Math.max(1, f.height));
+      f.layoutSizingHorizontal = "FILL";
+      f.layoutSizingVertical = "HUG";
+    } catch { }
+  };
+
+  // Enforce VERTICAL column inside a horizontal row fills remaining horizontal width cleanly (never collapses left!)
+  const lockVerticalColumnFill = (col: FrameNode, widthHint: number) => {
+    try {
+      col.layoutPositioning = "AUTO";
+      col.layoutMode = "VERTICAL";
+      col.primaryAxisSizingMode = "AUTO";
+      col.counterAxisSizingMode = "FIXED";
+      if (widthHint > 0) col.resize(widthHint, Math.max(1, col.height));
+      col.layoutSizingHorizontal = "FILL";
+      col.layoutSizingVertical = "HUG";
+    } catch { }
+  };
+
+  // Ensure copy children inside a split column span full column width cleanly instead of hugging left
+  const fillSplitColumnChildren = (col: FrameNode, colWidth: number, alignCenter: boolean = false) => {
+    const safeW = Math.max(120, Math.round(colWidth));
+    for (const cn of [...col.children]) {
+      if (cn.type === "TEXT") {
+        try { cn.textAlignHorizontal = alignCenter ? "CENTER" : "LEFT"; } catch { }
+        formatResponsiveTextNode(cn, "VERTICAL", safeW);
+        try {
+          cn.textAutoResize = "HEIGHT";
+          cn.resize(safeW, Math.max(18, cn.height));
+          cn.layoutSizingHorizontal = "FILL";
+          cn.layoutSizingVertical = "HUG";
+        } catch { }
+      } else if (cn.type === "FRAME") {
+        const cnLower = (cn.name || "").toLowerCase();
+        const role = classifyResponsiveRole(cn, col, workingFrame);
+        if (
+          role === "BUTTON_CTA" ||
+          role === "BUTTON_INLINE" ||
+          role === "BADGE_OR_CHIP" ||
+          cnLower.includes("cta buttons") ||
+          cnLower.includes("actions")
+        ) {
+          try {
+            cn.layoutSizingHorizontal = "HUG";
+            cn.layoutSizingVertical = "HUG";
+          } catch { }
+        } else if (cn.layoutMode === "HORIZONTAL") {
+          const isSmallTagStrip =
+            cn.children.length <= 3 &&
+            cn.children.every((sub) => sub.type !== "TEXT" || (sub.characters || "").trim().length <= 22);
+          if (isSmallTagStrip) {
+            try {
+              cn.layoutSizingHorizontal = "HUG";
+              cn.layoutSizingVertical = "HUG";
+            } catch { }
+          } else {
+            lockHorizontalFullWidth(cn, safeW);
+            for (const sub of cn.children) {
+              if (sub.type === "TEXT") formatResponsiveTextNode(sub, "HORIZONTAL", Math.round(safeW / Math.max(1, cn.children.length)));
+            }
+          }
+        } else {
+          lockVerticalColumnFill(cn, safeW);
+          fillSplitColumnChildren(cn, safeW, alignCenter);
+        }
+      }
+    }
+  };
+
+  // Unwrap redundant single-child invisible wrapper frames inside cards/blocks ("layout inside layout")
+  const unwrapRedundantWrappers = (host: FrameNode) => {
+    let guard = 0;
+    while (guard < 4 && host.children.length === 1 && host.children[0] && host.children[0].type === "FRAME") {
+      const inner = host.children[0] as FrameNode;
+      const role = classifyResponsiveRole(inner, host, workingFrame);
+      if (role === "BUTTON_CTA" || role === "BUTTON_INLINE" || role === "BADGE_OR_CHIP") break;
+      const innerHasOwnImage =
+        Array.isArray(inner.fills) && inner.fills.some((f) => f.type === "IMAGE" && f.visible !== false);
+      const innerHasVisibleBox =
+        (Array.isArray(inner.fills) && inner.fills.some((f) => f.visible !== false)) ||
+        (Array.isArray(inner.strokes) && inner.strokes.some((s) => s.visible !== false)) ||
+        toNum(inner.cornerRadius, 0) >= 4;
+      if (innerHasOwnImage || innerHasVisibleBox || inner.children.length === 0) break;
+      const innerKids = [...inner.children];
+      for (const ik of innerKids) {
+        host.appendChild(ik);
+      }
+      try { inner.remove(); } catch { break; }
+      guard++;
+    }
+  };
+
+  // Format media frame inside fixed or fill width proportionally (no ultra-wide banner squishing)
+  const fitDesktopMediaSize = (n: SceneNode, maxW: number, minH: number, maxH: number, fillHorizontal: boolean = true) => {
+    const ratio = n.height / Math.max(1, n.width);
+    const w = Math.max(160, Math.round(maxW));
+    const h = Math.max(minH, Math.min(maxH, Math.round(w * (ratio || 0.72))));
+    try {
+      if ("resize" in n) (n as any).resize(w, h);
+      if ("layoutSizingHorizontal" in n) (n as any).layoutSizingHorizontal = fillHorizontal ? "FILL" : "FIXED";
+      if ("layoutSizingVertical" in n) (n as any).layoutSizingVertical = "FIXED";
+    } catch { }
+  };
+
+  // Helper: check if node had centered alignment in source
+  const hasCenteredIntent = (n: SceneNode): boolean => {
+    if (centeredIntentMap.has(n)) return true;
+    if (n.type === "TEXT") {
+      try { return n.textAlignHorizontal === "CENTER"; } catch { return false; }
+    }
+    if (n.type === "FRAME" || n.type === "COMPONENT") {
+      const txts = n.findAll((c) => c.type === "TEXT") as TextNode[];
+      if (txts.length >= 1) {
+        return txts.every((t) => {
+          try { return centeredIntentMap.has(t) || t.textAlignHorizontal === "CENTER"; } catch { return false; }
+        });
+      }
+      return n.layoutMode === "VERTICAL" && n.counterAxisAlignItems === "CENTER";
+    }
+    return false;
+  };
+
+  // Promote compact vertical stacks of repeating stat/metric/link peer frames into horizontal web rows
+  // (NEVER convert stacked headings / title+subtitle text blocks sideways!)
+  const promoteCompactStacksToHorizontal = (container: FrameNode, availW: number, depth: number) => {
+    if (depth > 4 || !container.children || container.children.length === 0) return;
+
+    for (const ch of [...container.children]) {
+      if (ch.type === "FRAME") promoteCompactStacksToHorizontal(ch, availW, depth + 1);
+    }
+
+    if (container.layoutMode !== "VERTICAL" || isCardCandidate(container)) return;
+    if (container.children.length < 2 || container.children.length > 4) return;
+
+    const kids = [...container.children];
+    const cnLower = (container.name || "").toLowerCase();
+    if (
+      /(footer|hero|section|info|header|heading|title|intro|copy|text|eyebrow|headline|content|body|subhead)/.test(cnLower)
+    ) {
+      return;
+    }
+
+    // Never turn stacked headings / editorial copy (direct TEXT children like Eyebrow + Title + Subtitle) sideways!
+    const directTextCount = kids.filter((k) => k.type === "TEXT").length;
+    if (directTextCount >= 2 || kids.some((k) => k.type === "TEXT" && toNum(k.fontSize, 14) >= 18)) {
+      return;
+    }
+
+    // Only promote repeating FRAME peer items (e.g. stat blocks ["10K+", "Users"], compact badge/link chips)
+    const allRepeatingPeers = kids.every((k) => {
+      if (k.type !== "FRAME") return false;
+      if (k.height > 140 || isCardCandidate(k)) return false;
+      const role = classifyResponsiveRole(k, container, workingFrame);
+      if (role === "BUTTON_CTA" || role === "BUTTON_INLINE") return false;
+      const txts = k.findAll((x) => x.type === "TEXT") as TextNode[];
+      const hasBigImg = hasImageContent(k) && k.height > 80;
+      return !hasBigImg && txts.length >= 1 && txts.length <= 2 && txts.every((t) => (t.characters || "").length <= 36);
+    });
+
+    if (!allRepeatingPeers) return;
+
+    safeSetLayoutMode(container, "HORIZONTAL");
+    safeSetPrimaryAlign(container, kids.length >= 3 ? "SPACE_BETWEEN" : "MIN");
+    safeSetCounterAlign(container, "CENTER");
+    safeSetItemSpacing(container, kids.length >= 3 ? 28 : 20);
+    lockHorizontalFullWidth(container, availW);
+    for (const k of kids) {
+      if (k.type === "FRAME") {
+        try {
+          k.layoutSizingHorizontal = "HUG";
+          k.layoutSizingVertical = "HUG";
+        } catch { }
+        for (const sub of k.children) {
+          if (sub.type === "TEXT") formatResponsiveTextNode(sub, k.layoutMode, Math.round(availW / kids.length));
+        }
+      }
+    }
+  };
+
+  // Promote matching narrow vertical metadata pairs inside product/info cards into clean horizontal rows
+  // (Strictly for Title+Price, Swatches+AddButton, or Text+Badge/Rating pairs — never splits a feature heading from its description!)
+  const pairCardMetaRows = (container: FrameNode, innerW: number) => {
+    if (container.layoutMode !== "VERTICAL" || container.children.length < 2) return;
+    let i = 0;
+    while (i < container.children.length - 1) {
+      const a = container.children[i];
+      const b = container.children[i + 1];
+      if (!a || !b) {
+        i++;
+        continue;
+      }
+      const hasPriceOrRatingText = (n: SceneNode) =>
+        n.type === "TEXT" && /(\$|€|£|₹)\s*\d|\b(min\.|qty|rating)\b|\★/i.test(n.characters || "");
+      const isInlineActionOrBadge = (n: SceneNode) => {
+        if (n.type !== "FRAME") return false;
+        const r = classifyResponsiveRole(n, container, workingFrame);
+        const nl = (n.name || "").toLowerCase();
+        return r === "BUTTON_INLINE" || r === "BADGE_OR_CHIP" || nl.includes("add") || nl.includes("swatch");
+      };
+      const isSwatchGroup = (n: SceneNode) =>
+        n.type === "FRAME" &&
+        n.children.length >= 2 &&
+        n.children.length <= 6 &&
+        n.height <= 36 &&
+        n.children.every((x) => x.width <= 26 && x.height <= 26 && x.type !== "TEXT");
+      const isShortPairItem = (n: SceneNode) => {
+        if (n.type === "TEXT") return (n.characters || "").trim().length <= 28 && !n.characters.includes("\n");
+        if (n.type === "FRAME") return isInlineActionOrBadge(n) || isSwatchGroup(n);
+        return false;
+      };
+      const looksLikeHeadingThenBody =
+        a.type === "TEXT" && b.type === "TEXT" && toNum(a.fontSize, 14) > toNum(b.fontSize, 12) + 2 && !hasPriceOrRatingText(b);
+
+      const looksLikePriceOrActionPair =
+        isShortPairItem(a) &&
+        isShortPairItem(b) &&
+        !looksLikeHeadingThenBody &&
+        (hasPriceOrRatingText(a) ||
+          hasPriceOrRatingText(b) ||
+          (isSwatchGroup(a) && isInlineActionOrBadge(b)) ||
+          (a.type === "TEXT" && isInlineActionOrBadge(b)) ||
+          (isInlineActionOrBadge(a) && b.type === "TEXT" && (b.characters || "").length <= 16));
+
+      if (looksLikePriceOrActionPair) {
+        const idx = container.children.indexOf(a);
+        const row = figma.createFrame();
+        row.name = "Card Meta Row";
+        row.layoutMode = "HORIZONTAL";
+        row.primaryAxisAlignItems = "SPACE_BETWEEN";
+        row.counterAxisAlignItems = "CENTER";
+        row.itemSpacing = 12;
+        row.fills = [];
+        row.appendChild(a);
+        row.appendChild(b);
+        container.insertChild(Math.max(0, idx), row);
+        lockHorizontalFullWidth(row, innerW);
+        for (const sub of row.children) {
+          if (sub.type === "TEXT") formatResponsiveTextNode(sub, "HORIZONTAL", Math.round(innerW / 2));
+        }
+        i = idx + 1;
+        continue;
+      }
+      i++;
+    }
+  };
+
+  // Format children inside any card column dynamically based on card archetype (Horizontal vs Vertical)
+  const polishDesktopCard = (card: FrameNode, colWidth: number, cols: number) => {
+    const pad = colWidth < 290 ? 18 : 22;
+    if (toNum(card.cornerRadius, 0) < 6) safeSetCornerRadius(card, 12);
+    unwrapRedundantWrappers(card);
+    try {
+      card.layoutPositioning = "AUTO";
+      card.layoutSizingHorizontal = "FILL";
+      card.layoutSizingVertical = "HUG";
+    } catch { }
+
+    const rawKids = [...card.children];
+    const cardNameLower = (card.name || "").toLowerCase();
+
+    // Inspect children to classify card type
+    const isSmallIconOrAvatar = (n: SceneNode) =>
+      (n.type === "ELLIPSE" || n.type === "VECTOR" || (n.type === "FRAME" && !hasImageContent(n) && n.children.length <= 2)) &&
+      n.width <= 84 &&
+      n.height <= 84 &&
+      (n.type !== "FRAME" || classifyResponsiveRole(n, card, workingFrame) !== "BADGE_OR_CHIP");
+
+    const isMediaChild = (n: SceneNode) => {
+      if (n.type === "TEXT" || isSmallIconOrAvatar(n)) return false;
+      if (n.type === "FRAME") {
+        const r = classifyResponsiveRole(n, card, workingFrame);
+        if (r === "BUTTON_CTA" || r === "BUTTON_INLINE" || r === "BADGE_OR_CHIP") return false;
+      }
+      const nl = (n.name || "").toLowerCase();
+      const txtCount = n.type === "FRAME" ? (n as FrameNode).findAll((t) => t.type === "TEXT").length : 0;
+      if (hasImageContent(n) && (txtCount <= 2 || n.height >= 120)) return true;
+      if (
+        n.height >= 88 &&
+        n.width >= 88 &&
+        (nl.includes("img") ||
+          nl.includes("photo") ||
+          nl.includes("media") ||
+          nl.includes("thumb") ||
+          nl.includes("visual") ||
+          nl.includes("preview") ||
+          nl.includes("mockup") ||
+          nl.includes("chart") ||
+          nl.includes("illustrat") ||
+          nl.includes("graphic") ||
+          nl.includes("cover"))
+      ) {
+        return true;
+      }
+      if (n.type === "FRAME" && n.height >= 100 && n.width >= 100 && txtCount <= 3) {
+        const shapes = (n as FrameNode).findAll(
+          (x) => x.type === "VECTOR" || x.type === "ELLIPSE" || x.type === "RECTANGLE"
+        );
+        const hasOwnBox =
+          (Array.isArray(n.fills) && n.fills.some((f) => f.visible !== false)) ||
+          (Array.isArray(n.strokes) && n.strokes.some((s) => s.visible !== false));
+        return shapes.length >= 2 || (hasOwnBox && txtCount <= 2 && rawKids.length >= 2);
+      }
+      return false;
+    };
+
+    const smallIcons = rawKids.filter(isSmallIconOrAvatar);
+    const mediaKids = rawKids.filter(isMediaChild);
+    const actionKids = rawKids.filter((n): n is FrameNode => {
+      if (n.type !== "FRAME") return false;
+      const r = classifyResponsiveRole(n, card, workingFrame);
+      return r === "BUTTON_CTA" || r === "BUTTON_INLINE";
+    });
+    const bodyKids = rawKids.filter(
+      (n) => !smallIcons.includes(n) && !mediaKids.includes(n) && !(n.type === "FRAME" && actionKids.includes(n))
+    );
+
+    const mediaAspect = mediaKids[0] ? mediaKids[0].height / Math.max(1, mediaKids[0].width) : 1;
+    const isBigCardSlot = (cols === 1 && colWidth >= 560) || (cols <= 2 && colWidth >= 500);
+    const allTextsCentered = (() => {
+      const txts = card.findAll((t) => t.type === "TEXT") as TextNode[];
+      return txts.length >= 1 && txts.every((t) => {
+        try { return t.textAlignHorizontal === "CENTER"; } catch { return false; }
+      });
+    })();
+    const isExplicitListOrResource =
+      cols <= 2 &&
+      colWidth >= 460 &&
+      (cardNameLower.includes("resource") ||
+        cardNameLower.includes("benefit") ||
+        cardNameLower.includes("list") ||
+        cardNameLower.includes("step") ||
+        origHorizontalMap.has(card));
+
+    // Only use HORIZONTAL card layout when appropriate:
+    // - Already horizontal in source, OR
+    // - Wide/big 1-col or 2-col card with visual/media + body copy (even if mobile stacked it centered!), OR
+    // - Wide 1-col or 2-col compact icon+copy / resource row, OR
+    // - Tiny 3-col icon micro-tile (no photo, no CTA, <= 145px tall).
+    // Multi-col (3-col / 4-col) feature/product/review cards stay VERTICAL!
+    const shouldBeHorizontalCard =
+      origHorizontalMap.has(card) ||
+      (isBigCardSlot && mediaKids.length === 1 && mediaAspect <= 1.75 && bodyKids.length >= 1) ||
+      (isBigCardSlot && smallIcons.length === 1 && mediaKids.length === 0 && bodyKids.length >= 1 && card.height <= 260 && !allTextsCentered) ||
+      (cols === 3 && !hasCenteredIntent(card) && smallIcons.length === 1 && actionKids.length === 0 && mediaKids.length === 0 && bodyKids.length >= 1 && bodyKids.length <= 2 && card.height <= 145) ||
+      (isExplicitListOrResource && !hasCenteredIntent(card) && (smallIcons.length >= 1 || mediaKids.length === 1 || actionKids.length === 1));
+
+    if (shouldBeHorizontalCard) {
+      safeSetLayoutMode(card, "HORIZONTAL");
+      safeSetPrimaryAlign(card, "MIN");
+      safeSetCounterAlign(card, "CENTER");
+      safeSetPadding(card, pad, pad, pad, pad);
+      safeSetItemSpacing(card, cols <= 2 ? 24 : 14);
+      lockHorizontalFullWidth(card, colWidth);
+
+      const leftVisual = mediaKids[0] || smallIcons[0] || null;
+      const trailAction =
+        actionKids.length === 1 && bodyKids.length <= 3 && cols <= 2 && card.height <= 200
+          ? actionKids[0]
+          : null;
+
+      let leftW = 0;
+      if (leftVisual) {
+        if (mediaKids.includes(leftVisual)) {
+          const thumbW = cols === 1
+            ? Math.min(Math.round(colWidth * 0.38), 380)
+            : Math.min(Math.round(colWidth * 0.36), 220);
+          const thumbH = Math.max(120, Math.min(cols === 1 ? 280 : 190, Math.round(thumbW * Math.min(1.15, Math.max(0.65, mediaAspect)))));
+          try {
+            if ("resize" in leftVisual) (leftVisual as any).resize(thumbW, thumbH);
+            if ("layoutSizingHorizontal" in leftVisual) (leftVisual as any).layoutSizingHorizontal = "FIXED";
+            if ("layoutSizingVertical" in leftVisual) (leftVisual as any).layoutSizingVertical = "FIXED";
+            if ("cornerRadius" in leftVisual && toNum((leftVisual as any).cornerRadius, 0) < 6) {
+              safeSetCornerRadius(leftVisual, 10);
+            }
+          } catch { }
+          leftW = thumbW;
+        } else {
+          const iconW = Math.min(56, Math.max(40, Math.round(leftVisual.width)));
+          try {
+            if ("resize" in leftVisual) (leftVisual as any).resize(iconW, iconW);
+            if ("layoutSizingHorizontal" in leftVisual) (leftVisual as any).layoutSizingHorizontal = "FIXED";
+            if ("layoutSizingVertical" in leftVisual) (leftVisual as any).layoutSizingVertical = "FIXED";
+          } catch { }
+          leftW = iconW;
+        }
+        card.appendChild(leftVisual);
+      }
+
+      const approxBodyW = Math.max(160, colWidth - pad * 2 - leftW - (trailAction ? 160 : 0) - 28);
+      let copyStack: FrameNode;
+      if (
+        bodyKids.length === 1 &&
+        bodyKids[0] &&
+        bodyKids[0].type === "FRAME" &&
+        !isCardCandidate(bodyKids[0]) &&
+        bodyKids[0].layoutMode !== "NONE"
+      ) {
+        copyStack = bodyKids[0] as FrameNode;
+        copyStack.layoutMode = "VERTICAL";
+        safeSetItemSpacing(copyStack, Math.max(8, toNum(copyStack.itemSpacing, 8)));
+      } else {
+        copyStack = figma.createFrame();
+        copyStack.name = "Card Content";
+        copyStack.layoutMode = "VERTICAL";
+        copyStack.itemSpacing = 8;
+        copyStack.fills = [];
+        for (const bk of bodyKids) {
+          copyStack.appendChild(bk);
+        }
+      }
+
+      if (!trailAction && actionKids.length > 0) {
+        for (const ak of actionKids) {
+          if (ak.layoutMode === "NONE") safeSetLayoutMode(ak, "HORIZONTAL");
+          safeSetPrimaryAlign(ak, "CENTER");
+          safeSetCounterAlign(ak, "CENTER");
+          safeSetPadding(ak, 10, 18, 10, 18);
+          copyStack.appendChild(ak);
+          try {
+            ak.layoutSizingHorizontal = "HUG";
+            ak.layoutSizingVertical = "HUG";
+          } catch { }
+          for (const bt of ak.children) {
+            if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", approxBodyW);
+          }
+        }
+      }
+      pairCardMetaRows(copyStack, approxBodyW);
+      card.appendChild(copyStack);
+      lockVerticalColumnFill(copyStack, approxBodyW);
+      fillSplitColumnChildren(copyStack, approxBodyW, false);
+
+      if (trailAction) {
+        if (trailAction.layoutMode === "NONE") safeSetLayoutMode(trailAction, "HORIZONTAL");
+        safeSetPrimaryAlign(trailAction, "CENTER");
+        safeSetCounterAlign(trailAction, "CENTER");
+        safeSetPadding(trailAction, 11, 20, 11, 20);
+        card.appendChild(trailAction);
+        try {
+          trailAction.layoutSizingHorizontal = "HUG";
+          trailAction.layoutSizingVertical = "HUG";
+        } catch { }
+        for (const bt of trailAction.children) {
+          if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", 180);
+        }
+      }
+      lockHorizontalFullWidth(card, colWidth);
+      return;
+    }
+
+    // VERTICAL SHOWCASE / PRODUCT / PRICING CARD
+    const isCardCentered = hasCenteredIntent(card);
+    safeSetLayoutMode(card, "VERTICAL");
+    safeSetPrimaryAlign(card, "MIN");
+    safeSetCounterAlign(card, isCardCentered ? "CENTER" : "MIN");
+    safeSetPadding(card, pad, pad, pad, pad);
+    safeSetItemSpacing(card, 12);
+    lockVerticalColumnFill(card, colWidth);
+
+    const innerW = Math.max(140, colWidth - pad * 2);
+    for (const ch of [...card.children]) {
+      const cl = (ch.name || "").toLowerCase();
+      if (ch.type === "TEXT") {
+        if (isCardCentered) {
+          try { ch.textAlignHorizontal = "CENTER"; } catch { }
+        }
+        formatResponsiveTextNode(ch, "VERTICAL", innerW);
+        if (!isCardCentered) {
+          try {
+            ch.textAutoResize = "HEIGHT";
+            ch.resize(innerW, Math.max(18, ch.height));
+            ch.layoutSizingHorizontal = "FILL";
+          } catch { }
+        }
+      } else if (isMediaChild(ch)) {
+        fitDesktopMediaSize(ch, innerW, 170, 260);
+        if (ch.type === "FRAME" && ch.children.length >= 2) {
+          const mediaPad = toNum(ch.paddingLeft, 0) + toNum(ch.paddingRight, 0);
+          const subMaxW = Math.max(120, innerW - mediaPad);
+          const subMaxH = Math.max(120, Math.round(ch.height) - toNum(ch.paddingTop, 0) - toNum(ch.paddingBottom, 0) - 24);
+          for (const mc of ch.children) {
+            if (hasImageContent(mc) && mc.type !== "TEXT") {
+              fitDesktopMediaSize(mc, subMaxW, Math.min(120, subMaxH), Math.max(130, subMaxH), true);
+            }
+          }
+        }
+      } else if (isSmallIconOrAvatar(ch)) {
+        try {
+          if ("layoutSizingHorizontal" in ch) (ch as any).layoutSizingHorizontal = "FIXED";
+          if ("layoutSizingVertical" in ch) (ch as any).layoutSizingVertical = "FIXED";
+        } catch { }
+      } else if (ch.type === "FRAME") {
+        const subRole = classifyResponsiveRole(ch, card, workingFrame);
+        const hasSolidBtnFill = Array.isArray(ch.fills) && ch.fills.some((fl) => fl.visible !== false);
+        const isSmallChipOrAdd =
+          cl.includes("add") ||
+          cl.includes("badge") ||
+          cl.includes("pill") ||
+          cl.includes("chip") ||
+          ch.width < Math.min(115, innerW * 0.38);
+        const isBottomFullBtn =
+          (subRole === "BUTTON_CTA" || (subRole === "BUTTON_INLINE" && hasSolidBtnFill && !isSmallChipOrAdd)) &&
+          ch.height <= 64;
+        if (isBottomFullBtn) {
+          safeSetLayoutMode(ch, "HORIZONTAL");
+          safeSetPrimaryAlign(ch, "CENTER");
+          safeSetCounterAlign(ch, "CENTER");
+          safeSetPadding(ch, 12, 18, 12, 18);
+          try {
+            ch.layoutSizingHorizontal = "FILL";
+            ch.layoutSizingVertical = "FIXED";
+            ch.resize(innerW, 44);
+          } catch { }
+          for (const bt of ch.children) {
+            if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", innerW);
+          }
+        } else if (subRole === "BUTTON_INLINE" || subRole === "BADGE_OR_CHIP") {
+          try {
+            ch.layoutSizingHorizontal = "HUG";
+            ch.layoutSizingVertical = "HUG";
+          } catch { }
+        } else {
+          // Only upgrade compact avatar/icon+title header row inside vertical card; keep image/copy stacks vertical
+          const subKids = [...ch.children];
+          const subIcons = subKids.filter(isSmallIconOrAvatar);
+          const subCopy = subKids.filter((x) => !subIcons.includes(x));
+          if (
+            ch.layoutMode === "VERTICAL" &&
+            !hasCenteredIntent(ch) &&
+            ch.height <= 96 &&
+            subIcons.length === 1 &&
+            subIcons[0] &&
+            subCopy.length >= 1 &&
+            subCopy.length <= 2 &&
+            subCopy.every((x) => x.type === "TEXT")
+          ) {
+            safeSetLayoutMode(ch, "HORIZONTAL");
+            safeSetPrimaryAlign(ch, "MIN");
+            safeSetCounterAlign(ch, "CENTER");
+            safeSetItemSpacing(ch, 10);
+            lockHorizontalFullWidth(ch, innerW);
+            const sv = subIcons[0];
+            try {
+              if ("layoutSizingHorizontal" in sv) (sv as any).layoutSizingHorizontal = "FIXED";
+              if ("layoutSizingVertical" in sv) (sv as any).layoutSizingVertical = "FIXED";
+            } catch { }
+            const subCopyStack = figma.createFrame();
+            subCopyStack.name = "Header Meta Copy";
+            subCopyStack.fills = [];
+            subCopyStack.itemSpacing = 2;
+            for (const sc of subCopy) subCopyStack.appendChild(sc);
+            ch.appendChild(sv);
+            ch.appendChild(subCopyStack);
+            const approxSubW = Math.max(100, innerW - Math.round(sv.width) - 12);
+            lockVerticalColumnFill(subCopyStack, approxSubW);
+            fillSplitColumnChildren(subCopyStack, approxSubW, false);
+            lockHorizontalFullWidth(ch, innerW);
+          } else if (ch.layoutMode === "HORIZONTAL") {
+            lockHorizontalFullWidth(ch, innerW);
+          } else {
+            pairCardMetaRows(ch, innerW);
+            lockVerticalColumnFill(ch, innerW);
+            fillSplitColumnChildren(ch, innerW, isCardCentered);
+          }
+        }
+      } else if (cl.includes("line") || cl.includes("divider")) {
+        try {
+          if ("layoutSizingHorizontal" in ch) (ch as any).layoutSizingHorizontal = "FILL";
+        } catch { }
+      }
+    }
+    pairCardMetaRows(card, innerW);
+  };
+
+  // Convert vertical stacks of >=2 sibling card/tile candidates inside a container into multi-column HORIZONTAL rows
+  const expandCardStacksToGrids = (container: FrameNode, availW: number, depth: number) => {
+    if (!reflowGrids || depth > 5 || !container.children || container.children.length === 0) return;
+
+    for (const child of [...container.children]) {
+      if (child.type === "FRAME" && !isCardCandidate(child)) {
+        expandCardStacksToGrids(child, availW, depth + 1);
+      }
+    }
+
+    // Flatten desktop 2x2 horizontal sub-rows if parent holds >=2 sibling horizontal rows of 2 cards (so 4 items become a 4-col row)
+    if (
+      isDesktop &&
+      availW >= 1100 &&
+      container.layoutMode === "VERTICAL" &&
+      container.children.length >= 2 &&
+      container.children.every(
+        (c) =>
+          c.type === "FRAME" &&
+          c.layoutMode === "HORIZONTAL" &&
+          c.children.length === 2 &&
+          c.children.every((k) => isCardCandidate(k) || hasImageContent(k))
+      )
+    ) {
+      const flatCards: FrameNode[] = [];
+      for (const row of [...container.children] as FrameNode[]) {
+        for (const c of [...row.children]) {
+          if (c.type === "FRAME") flatCards.push(c);
+          container.appendChild(c);
+        }
+        try { row.remove(); } catch { }
+      }
+    }
+
+    if (container.layoutMode === "NONE" || (container.layoutMode as string) === "GRID") {
+      safeSetLayoutMode(container, "VERTICAL");
+    }
+    if (container.layoutMode !== "VERTICAL") return;
+
+    const kids = [...container.children];
+    const isStructuralGridTile = (n: SceneNode): boolean => {
+      if (isCardCandidate(n)) return true;
+      if (n.type !== "FRAME" || n.height < 88 || n.width < 90) return false;
+      if (isFormOrInputContainer(n) || isMultiCardContainer(n)) return false;
+      const l = (n.name || "").toLowerCase();
+      if (
+        /(button|btn|badge|pill|chip|tab|nav|header|footer|heading|cta|action|hero|strip|banner|divider|grid)/.test(l)
+      ) {
+        return false;
+      }
+      if (!n.children || n.children.length < 2) return false;
+      const hasMediaOrIcon = hasImageContent(n) || n.children.some((c) => c.width <= 76 && c.height <= 76 && c.type !== "TEXT");
+      const txts = n.findAll((t) => t.type === "TEXT") as TextNode[];
+      return txts.length >= 1 && (hasMediaOrIcon || txts.length >= 2);
+    };
+
+    let i = 0;
+    while (i < kids.length) {
+      const kStart = kids[i];
+      if (!kStart || !isStructuralGridTile(kStart)) {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (
+        j < kids.length &&
+        kids[j] &&
+        isStructuralGridTile(kids[j]!) &&
+        Math.abs(kids[j]!.width - kStart.width) <= Math.max(60, kStart.width * 0.35)
+      ) {
+        j++;
+      }
+
+      const run = kids.slice(i, j) as FrameNode[];
+      const firstRun = run[0];
+      if (run.length >= 2 && firstRun) {
+        const avgH = run.reduce((s, c) => s + c.height, 0) / run.length;
+        const hasCompactIconsOnly = run.every(
+          (c) =>
+            !hasImageContent(c) &&
+            c.height <= 150 &&
+            (c.name || "").toLowerCase().match(/resource|feature|benefit|step|item|list/)
+        );
+
+        let cols = 2;
+        if (!isDesktop) {
+          cols = 2;
+        } else if (run.length === 2 || (hasCompactIconsOnly && run.length === 4)) {
+          cols = 2;
+        } else if (run.length === 3 || run.length === 5 || run.length === 6) {
+          cols = 3;
+        } else if (run.length === 4) {
+          cols = availW >= 1000 || avgH <= 220 ? 4 : 2;
+        } else {
+          cols = avgH <= 200 && availW >= 1120 ? 4 : 3;
+        }
+
+        const gap = cols >= 4 ? 20 : 24;
+        const colW = Math.round((availW - gap * (cols - 1)) / cols);
+        const insertAt = container.children.indexOf(firstRun);
+
+        const rowsCreated: FrameNode[] = [];
+        for (let rIdx = 0; rIdx < run.length; rIdx += cols) {
+          const slice = run.slice(rIdx, rIdx + cols);
+          const gridRow = figma.createFrame();
+          gridRow.name = `Desktop ${slice.length}-Column Grid`;
+          gridRow.layoutMode = "HORIZONTAL";
+          gridRow.itemSpacing = gap;
+          gridRow.primaryAxisAlignItems = "MIN";
+          gridRow.counterAxisAlignItems = "MIN";
+          gridRow.fills = [];
+          gridRow.resize(availW, Math.round(avgH));
+
+          for (const card of slice) {
+            gridRow.appendChild(card);
+            polishDesktopCard(card, colW, slice.length);
+          }
+          rowsCreated.push(gridRow);
+          gridsReflowed++;
+        }
+
+        rowsCreated.forEach((row, offset) => {
+          container.insertChild(Math.max(0, insertAt + offset), row);
+          lockHorizontalFullWidth(row, availW);
+        });
+
+        const updated = [...container.children];
+        kids.length = 0;
+        kids.push(...updated);
+        const lastRow = rowsCreated[rowsCreated.length - 1];
+        i = lastRow ? container.children.indexOf(lastRow) + 1 : kids.length;
+        continue;
+      }
+      i = j;
+    }
+  };
+
+  // Convert nested card-in-layout frames & borderless [large visual + copy] vertical splits into horizontal web blocks
+  const convertNestedCardLayouts = (container: FrameNode, availW: number, depth: number) => {
+    if (depth > 4 || !container.children || container.children.length === 0) return;
+
+    for (const ch of [...container.children]) {
+      if (ch.type !== "FRAME") continue;
+      const nl = (ch.name || "").toLowerCase();
+      if (
+        nl.includes("desktop ") ||
+        nl.includes("section header") ||
+        nl.includes("centered section") ||
+        nl.includes("footer col") ||
+        nl.includes("hero editorial") ||
+        nl.includes("editorial copy") ||
+        nl.includes("banner copy") ||
+        nl.includes("cta buttons")
+      ) {
+        continue;
+      }
+
+      if (isCardCandidate(ch)) {
+        polishDesktopCard(ch, availW, 1);
+        continue;
+      }
+
+      const role = classifyResponsiveRole(ch, container, workingFrame);
+      if (role === "BUTTON_CTA" || role === "BUTTON_INLINE" || role === "BADGE_OR_CHIP") continue;
+
+      if (ch.layoutMode === "VERTICAL" && !hasCenteredIntent(ch) && ch.children.length >= 2 && ch.children.length <= 5 && availW >= 580) {
+        const kids = [...ch.children];
+        const hasCardOrGrid = kids.some((k) => isCardCandidate(k) || (k.name || "").toLowerCase().includes("grid"));
+        const visualKid = !hasCardOrGrid
+          ? kids.find(
+              (k) =>
+                hasImageContent(k) &&
+                k.height >= 120 &&
+                k.width >= 100 &&
+                !(k.type === "FRAME" && (k as FrameNode).findAll((t) => t.type === "TEXT").length >= 3)
+            )
+          : undefined;
+        const copyKids = kids.filter((k) => k !== visualKid);
+        if (
+          visualKid &&
+          copyKids.length >= 1 &&
+          copyKids.every((k) => k.type === "TEXT" || (k.type === "FRAME" && !hasImageContent(k)))
+        ) {
+          const visW = Math.min(440, Math.round(availW * 0.4));
+          safeSetLayoutMode(ch, "HORIZONTAL");
+          safeSetPrimaryAlign(ch, "MIN");
+          safeSetCounterAlign(ch, "CENTER");
+          safeSetItemSpacing(ch, 32);
+          lockHorizontalFullWidth(ch, availW);
+          fitDesktopMediaSize(visualKid, visW, 160, 320, false);
+
+          const copyCol = figma.createFrame();
+          copyCol.name = "Split Row Copy";
+          copyCol.fills = [];
+          copyCol.itemSpacing = 10;
+          for (const ck of copyKids) copyCol.appendChild(ck);
+          ch.appendChild(visualKid);
+          ch.appendChild(copyCol);
+          const copyW = Math.max(180, availW - visW - 40);
+          lockVerticalColumnFill(copyCol, copyW);
+          fillSplitColumnChildren(copyCol, copyW, false);
+          lockHorizontalFullWidth(ch, availW);
+          continue;
+        }
+      }
+
+      if (ch.layoutMode === "VERTICAL") {
+        lockVerticalColumnFill(ch, availW);
+      } else if (ch.layoutMode === "HORIZONTAL") {
+        lockHorizontalFullWidth(ch, availW);
+      }
+      convertNestedCardLayouts(ch, availW, depth + 1);
+    }
+  };
+
+  // Group adjacent CTA buttons inside any vertical column into a horizontal inline CTA row
+  const groupAdjacentButtonsHorizontal = (container: FrameNode) => {
+    const isBtnNode = (n: SceneNode) => {
+      if (n.type !== "FRAME") return false;
+      const role = classifyResponsiveRole(n, container, workingFrame);
+      return role === "BUTTON_CTA" || role === "BUTTON_INLINE";
+    };
+
+    const children = [...container.children];
+    for (let i = 0; i < children.length; i++) {
+      const ch = children[i];
+      if (!ch || !isBtnNode(ch)) continue;
+      let j = i + 1;
+      while (j < children.length && children[j] && isBtnNode(children[j]!)) j++;
+      const btnGroup = children.slice(i, j) as FrameNode[];
+      const firstBtn = btnGroup[0];
+      if (!firstBtn) continue;
+
+      if (btnGroup.length >= 2) {
+        const idx = container.children.indexOf(firstBtn);
+        const btnRow = figma.createFrame();
+        btnRow.name = "Hero CTA Buttons";
+        btnRow.layoutMode = "HORIZONTAL";
+        btnRow.itemSpacing = 14;
+        btnRow.counterAxisAlignItems = "CENTER";
+        btnRow.fills = [];
+        for (const b of btnGroup) {
+          if (b.layoutMode === "NONE") safeSetLayoutMode(b, "HORIZONTAL");
+          safeSetPrimaryAlign(b, "CENTER");
+          safeSetCounterAlign(b, "CENTER");
+          safeSetPadding(b, 14, 26, 14, 26);
+          btnRow.appendChild(b);
+          try {
+            b.layoutSizingHorizontal = "HUG";
+            b.layoutSizingVertical = "HUG";
+          } catch { }
+          for (const bt of b.children) {
+            if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", 260);
+          }
+        }
+        container.insertChild(Math.max(0, idx), btnRow);
+        try {
+          btnRow.layoutSizingHorizontal = "HUG";
+          btnRow.layoutSizingVertical = "HUG";
+        } catch { }
+        break;
+      } else {
+        const b = firstBtn;
+        if (b.layoutMode === "NONE") safeSetLayoutMode(b, "HORIZONTAL");
+        safeSetPrimaryAlign(b, "CENTER");
+        safeSetCounterAlign(b, "CENTER");
+        safeSetPadding(b, 14, 28, 14, 28);
+        try {
+          b.layoutSizingHorizontal = "HUG";
+          b.layoutSizingVertical = "HUG";
+        } catch { }
+        for (const bt of b.children) {
+          if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", 280);
+        }
+      }
+    }
+  };
+
+  // If root consists mostly of loose primitives (no wrapped sections), group them cleanly into Hero + Content Sections
+  const hasStructuredSections =
+    workingFrame.children.filter((c) => c.type === "FRAME" && (c as FrameNode).children.length >= 2).length >= 2;
+
+  if (!hasStructuredSections && workingFrame.children.length >= 4) {
+    const loose = [...workingFrame.children];
+    const headerMaybe = loose[0];
+    const l0 = (headerMaybe?.name || "").toLowerCase();
+    const startIdx = l0.includes("header") || l0.includes("nav") || l0.includes("top") ? 1 : 0;
+
+    const rest = loose.slice(startIdx);
+    const firstGridIdx = rest.findIndex((c, idx) => isCardCandidate(c) && idx > 0 && rest[idx - 1] && isCardCandidate(rest[idx - 1]!));
+    const splitPoint = firstGridIdx > 0 ? firstGridIdx - 1 : rest.length;
+
+    const heroKids = rest.slice(0, splitPoint);
+    const belowKids = rest.slice(splitPoint);
+
+    if (heroKids.length >= 2) {
+      const heroWrap = figma.createFrame();
+      heroWrap.name = "Hero Editorial Section";
+      heroWrap.layoutMode = "VERTICAL";
+      heroWrap.itemSpacing = 20;
+      heroWrap.fills = [];
+      for (const hk of heroKids) heroWrap.appendChild(hk);
+      workingFrame.insertChild(startIdx, heroWrap);
+    }
+    if (belowKids.length >= 2) {
+      const bodyWrap = figma.createFrame();
+      bodyWrap.name = "Main Content Section";
+      bodyWrap.layoutMode = "VERTICAL";
+      bodyWrap.itemSpacing = 24;
+      bodyWrap.fills = [];
+      for (const bk of belowKids) bodyWrap.appendChild(bk);
+      workingFrame.appendChild(bodyWrap);
+    }
+  }
+
+  // Locate or prepend Top Header Navbar (name match first, then structural top bar match)
+  let foundHeaderIdx = workingFrame.children.findIndex((c) => {
+    const l = (c.name || "").toLowerCase();
+    return (
+      c.type === "FRAME" &&
+      (l.includes("header") || l.includes("navbar") || l.includes("appbar") || l.includes("topbar") || l.includes("nav"))
+    );
+  });
+
+  if (foundHeaderIdx === -1) {
+    for (let hi = 0; hi < Math.min(2, workingFrame.children.length); hi++) {
+      const cand = workingFrame.children[hi];
+      if (!cand || cand.type !== "FRAME") continue;
+      if (cand.height > 150 || (hasImageContent(cand) && cand.height > 88)) continue;
+      const cl = (cand.name || "").toLowerCase();
+      if (cl.includes("announcement") || cl.includes("strip") || cl.includes("ticker") || cl.includes("pillar")) continue;
+      const txts = cand.findAll((n) => n.type === "TEXT") as TextNode[];
+      const hasMenuOrCta = cand.children.some((x) => {
+        if (x.type !== "FRAME") return false;
+        const xl = (x.name || "").toLowerCase();
+        const r = classifyResponsiveRole(x, cand, workingFrame);
+        return xl.includes("menu") || xl.includes("hamburger") || xl.includes("nav") || r === "BUTTON_CTA" || r === "BUTTON_INLINE";
+      });
+      const shortTexts = txts.filter((t) => (t.characters || "").trim().length <= 20);
+      if (txts.length >= 1 && txts.length <= 10 && (hasMenuOrCta || shortTexts.length >= 2)) {
+        foundHeaderIdx = hi;
+        break;
+      }
+    }
+  }
+
+  if (foundHeaderIdx === -1) {
+    const brandName = (sourceNode.name || "Brand")
+      .replace(/\s*\|\s*(Mobile|Tablet|Desktop).*$/i, "")
+      .replace(/\s*Mobile\s*$/i, "")
+      .slice(0, 18)
+      .toUpperCase();
+
+    const newHeader = figma.createFrame();
+    newHeader.name = "Desktop Header Navigation";
+    newHeader.resize(targetWidth, 72);
+    newHeader.layoutMode = "HORIZONTAL";
+    newHeader.primaryAxisAlignItems = "SPACE_BETWEEN";
+    newHeader.counterAxisAlignItems = "CENTER";
+    newHeader.paddingLeft = gutterX;
+    newHeader.paddingRight = gutterX;
+    newHeader.paddingTop = 16;
+    newHeader.paddingBottom = 16;
+    newHeader.fills = rootBg ? [{ type: "SOLID", color: rootBg }] : [];
+    newHeader.strokes = [{ type: "SOLID", color: hairlineColor, opacity: 0.75 }];
+    newHeader.strokeBottomWeight = 1;
+    newHeader.strokeTopWeight = 0;
+    newHeader.strokeLeftWeight = 0;
+    newHeader.strokeRightWeight = 0;
+
+    newHeader.appendChild(makeWebText(brandName, 20, "Bold", textPrimary));
+
+    const linksRow = figma.createFrame();
+    linksRow.name = "Desktop Nav Links";
+    linksRow.layoutMode = "HORIZONTAL";
+    linksRow.itemSpacing = isDesktop ? 28 : 18;
+    linksRow.counterAxisAlignItems = "CENTER";
+    linksRow.fills = [];
+    const navLabels = harvestedTabLinks.length >= 2 ? harvestedTabLinks.slice(0, 5) : collectSectionTitles();
+    for (const lbl of navLabels) {
+      linksRow.appendChild(makeWebText(lbl, 13.5, "Medium", textMuted));
+    }
+    newHeader.appendChild(linksRow);
+
+    const navCta = figma.createFrame();
+    navCta.name = "Header CTA Button";
+    navCta.layoutMode = "HORIZONTAL";
+    navCta.primaryAxisAlignItems = "CENTER";
+    navCta.counterAxisAlignItems = "CENTER";
+    navCta.paddingLeft = 18;
+    navCta.paddingRight = 18;
+    navCta.paddingTop = 9;
+    navCta.paddingBottom = 9;
+    navCta.cornerRadius = 6;
+    navCta.fills = [{ type: "SOLID", color: accentColor }];
+    const ctaTextColor: RGB = lum(accentColor) > 0.55 ? { r: 0.06, g: 0.07, b: 0.1 } : { r: 1, g: 1, b: 1 };
+    navCta.appendChild(makeWebText("Get Started", 12.5, "SemiBold", ctaTextColor));
+    newHeader.appendChild(navCta);
+
+    workingFrame.insertChild(0, newHeader);
+    try {
+      newHeader.layoutSizingHorizontal = "FILL";
+      newHeader.layoutSizingVertical = "FIXED";
+    } catch { }
+    foundHeaderIdx = 0;
+  }
+
+  // Structure top of any content section into either Split Header (Heading Left + Controls Right) or Centered Heading
+  const structureSectionHeader = (sec: FrameNode, availW: number, secHasCenteredIntent: boolean) => {
+    const kids = [...sec.children];
+    if (kids.length === 0) return;
+
+    const firstCardOrGridIdx = kids.findIndex(
+      (c) =>
+        isCardCandidate(c) ||
+        (c.type === "FRAME" && (c.name || "").toLowerCase().includes("grid")) ||
+        (hasImageContent(c) && c.height >= 140)
+    );
+    const limitIdx = firstCardOrGridIdx === -1 ? kids.length : firstCardOrGridIdx;
+    if (limitIdx === 0) return;
+
+    const headerSlice = kids.slice(0, limitIdx);
+    const isControlNode = (n: SceneNode): boolean => {
+      if (n.type !== "FRAME") return false;
+      const nl = (n.name || "").toLowerCase();
+      const role = classifyResponsiveRole(n, sec, workingFrame);
+      return (
+        role === "BUTTON_CTA" ||
+        role === "BUTTON_INLINE" ||
+        nl.includes("tab") ||
+        nl.includes("filter") ||
+        nl.includes("chip") ||
+        nl.includes("search") ||
+        nl.includes("action") ||
+        (n.layoutMode === "HORIZONTAL" &&
+          n.children.length >= 2 &&
+          n.children.every((sub) => sub.type === "FRAME" || (sub.type === "TEXT" && (sub.characters || "").length <= 18)))
+      );
+    };
+
+    const headingTextsOrStack = headerSlice.filter(
+      (n) =>
+        !isControlNode(n) &&
+        (n.type === "TEXT" ||
+          (n.type === "FRAME" &&
+            !(n.name || "").toLowerCase().includes("divider") &&
+            (n as FrameNode).findAll((x) => x.type === "TEXT").length >= 1))
+    );
+    const trailingControls = headerSlice.filter(isControlNode);
+
+    const anyHeadingCentered =
+      secHasCenteredIntent ||
+      headingTextsOrStack.some(
+        (h) =>
+          hasCenteredIntent(h) ||
+          (h.type === "FRAME" && (h as FrameNode).findAll((t) => t.type === "TEXT").some((t) => hasCenteredIntent(t)))
+      );
+
+    if (!anyHeadingCentered && headingTextsOrStack.length >= 1 && headingTextsOrStack.length <= 3 && trailingControls.length === 1 && trailingControls[0]) {
+      // Split Section Header (only when Left-aligned heading + side Tab/Filter/Action control)
+      const firstNode = headingTextsOrStack[0]!;
+      const insertAt = sec.children.indexOf(firstNode);
+      const headerRow = figma.createFrame();
+      headerRow.name = "Section Header Row";
+      headerRow.layoutMode = "HORIZONTAL";
+      headerRow.primaryAxisAlignItems = "SPACE_BETWEEN";
+      headerRow.counterAxisAlignItems = "CENTER";
+      headerRow.itemSpacing = 24;
+      headerRow.fills = [];
+
+      const headingStack = figma.createFrame();
+      headingStack.name = "Heading Stack";
+      headingStack.layoutMode = "VERTICAL";
+      headingStack.itemSpacing = 6;
+      headingStack.fills = [];
+      for (const hn of headingTextsOrStack) {
+        headingStack.appendChild(hn);
+      }
+      const headW = Math.round(availW * 0.56);
+      headerRow.appendChild(headingStack);
+      lockVerticalColumnFill(headingStack, headW);
+      fillSplitColumnChildren(headingStack, headW, false);
+
+      const ctrl = trailingControls[0] as FrameNode;
+      if (ctrl.layoutMode === "NONE") safeSetLayoutMode(ctrl, "HORIZONTAL");
+      safeSetCounterAlign(ctrl, "CENTER");
+      headerRow.appendChild(ctrl);
+      try {
+        ctrl.layoutSizingHorizontal = "HUG";
+        ctrl.layoutSizingVertical = "HUG";
+      } catch { }
+      for (const sub of ctrl.children) {
+        if (sub.type === "TEXT") formatResponsiveTextNode(sub, "HORIZONTAL", 240);
+      }
+
+      sec.insertChild(Math.max(0, insertAt), headerRow);
+      lockHorizontalFullWidth(headerRow, availW);
+      return;
+    }
+
+    // Centered Heading Block: stack all heading elements vertically one below one, center-aligned (never mixed left+center)
+    if (anyHeadingCentered && headingTextsOrStack.length >= 1) {
+      const firstNode = headingTextsOrStack[0]!;
+      const insertAt = sec.children.indexOf(firstNode);
+      const centeredWrap = figma.createFrame();
+      centeredWrap.name = "Centered Section Header";
+      centeredWrap.layoutMode = "VERTICAL";
+      centeredWrap.primaryAxisAlignItems = "MIN";
+      centeredWrap.counterAxisAlignItems = "CENTER";
+      centeredWrap.itemSpacing = 10;
+      centeredWrap.fills = [];
+
+      const maxHeadingW = Math.min(availW, 740);
+      for (const hn of headingTextsOrStack) {
+        centeredWrap.appendChild(hn);
+        if (hn.type === "TEXT") {
+          try { hn.textAlignHorizontal = "CENTER"; } catch { }
+          formatResponsiveTextNode(hn, "VERTICAL", maxHeadingW);
+        } else if (hn.type === "FRAME") {
+          const r = classifyResponsiveRole(hn, centeredWrap, workingFrame);
+          if (r === "BADGE_OR_CHIP") {
+            try {
+              hn.layoutSizingHorizontal = "HUG";
+              hn.layoutSizingVertical = "HUG";
+            } catch { }
+          } else {
+            safeSetLayoutMode(hn, "VERTICAL");
+            safeSetCounterAlign(hn, "CENTER");
+            try {
+              hn.layoutSizingHorizontal = "FILL";
+              hn.layoutSizingVertical = "HUG";
+            } catch { }
+            for (const sub of hn.children) {
+              if (sub.type === "TEXT") {
+                try { sub.textAlignHorizontal = "CENTER"; } catch { }
+                formatResponsiveTextNode(sub, "VERTICAL", maxHeadingW);
+              }
+            }
+          }
+        }
+      }
+      sec.insertChild(Math.max(0, insertAt), centeredWrap);
+      lockVerticalColumnFill(centeredWrap, availW);
+      safeSetCounterAlign(centeredWrap, "CENTER");
+      return;
+    }
+
+    // Left-aligned unified Heading Block (prevent half-left/half-center subtitle drift)
+    if (!anyHeadingCentered && headingTextsOrStack.length >= 1) {
+      const firstNode = headingTextsOrStack[0]!;
+      const insertAt = sec.children.indexOf(firstNode);
+      const leftWrap = figma.createFrame();
+      leftWrap.name = "Section Header Row";
+      leftWrap.layoutMode = "VERTICAL";
+      leftWrap.primaryAxisAlignItems = "MIN";
+      leftWrap.counterAxisAlignItems = "MIN";
+      leftWrap.itemSpacing = 8;
+      leftWrap.fills = [];
+      for (const hn of headingTextsOrStack) {
+        leftWrap.appendChild(hn);
+      }
+      sec.insertChild(Math.max(0, insertAt), leftWrap);
+      const headMaxW = Math.min(availW, 760);
+      lockVerticalColumnFill(leftWrap, availW);
+      fillSplitColumnChildren(leftWrap, headMaxW, false);
+    }
+  };
+
+  // Transform every section across the Desktop Web page based on content analysis
+  let processedHero = false;
+  let spotlightSplitCount = 0;
+  const sections = [...workingFrame.children];
+
+  for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+    const sec = sections[sIdx];
+    if (!sec || sec.type !== "FRAME") continue;
+    const sLower = (sec.name || "").toLowerCase();
+    const secCentered = hasCenteredIntent(sec);
+
+    if (sIdx === foundHeaderIdx || sLower.includes("header") || sLower.includes("navbar") || sLower.includes("topbar")) {
+      upgradeDesktopHeader(sec);
+      continue;
+    }
+
+    sectionsAdjusted++;
+    unwrapRedundantWrappers(sec);
+    try {
+      sec.layoutPositioning = "AUTO";
+      sec.layoutSizingHorizontal = "FILL";
+      sec.layoutSizingVertical = "HUG";
+    } catch { }
+
+    // Slim announcement bar / brand pillar strip (handles multi-line mobile stacked strips up to 260px tall!)
+    const secDirectTxts = sec.findAll((x) => x.type === "TEXT") as TextNode[];
+    const looksLikePillarOrBrandStrip =
+      !sec.children.some((c) => isCardCandidate(c)) &&
+      !hasImageContent(sec) &&
+      sec.height <= 280 &&
+      secDirectTxts.length >= 1 &&
+      secDirectTxts.length <= 6 &&
+      secDirectTxts.every((t) => toNum(t.fontSize, 13) <= 16 && (t.characters || "").trim().length <= 85) &&
+      (sLower.includes("announcement") ||
+        sLower.includes("strip") ||
+        sLower.includes("ticker") ||
+        sLower.includes("pillar") ||
+        sLower.includes("usp") ||
+        sec.height <= 90 ||
+        (sec.children.length >= 3 && sec.children.length <= 5 && secDirectTxts.every((t) => (t.characters || "").trim().length <= 46)));
+
+    if (looksLikePillarOrBrandStrip) {
+      safeSetLayoutMode(sec, "HORIZONTAL");
+      safeSetPrimaryAlign(sec, sec.children.length >= 2 ? "SPACE_BETWEEN" : "CENTER");
+      safeSetCounterAlign(sec, "CENTER");
+      safeSetPadding(sec, 14, gutterX, 14, gutterX);
+      safeSetItemSpacing(sec, 28);
+      lockHorizontalFullWidth(sec, targetWidth);
+      for (const ch of sec.children) {
+        if (ch.type === "TEXT") {
+          formatResponsiveTextNode(ch, "HORIZONTAL", Math.round(contentWidth / Math.max(1, sec.children.length)));
+        } else if (ch.type === "FRAME") {
+          try {
+            ch.layoutSizingHorizontal = "HUG";
+            ch.layoutSizingVertical = "HUG";
+          } catch { }
+          for (const sub of ch.children) {
+            if (sub.type === "TEXT") formatResponsiveTextNode(sub, "HORIZONTAL", Math.round(contentWidth / Math.max(1, sec.children.length)));
+          }
+        }
+      }
+      continue;
+    }
+
+    // Footer horizontal multi-column upgrade (detect columns BEFORE promoting compact stacks!)
+    const isFooter = sLower.includes("footer") || (sIdx === sections.length - 1 && (sLower.includes("bottom") || sLower.includes("legal")));
+    if (isFooter) {
+      safeSetLayoutMode(sec, "VERTICAL");
+      safeSetPadding(sec, 56, gutterX, 40, gutterX);
+      safeSetItemSpacing(sec, 32);
+      safeSetCounterAlign(sec, secCentered ? "CENTER" : "MIN");
+      await upscaleNodeTypography(sec, false);
+      expandCardStacksToGrids(sec, contentWidth, 0);
+
+      // Identify footer link/contact columns by keyword OR structural signature (>=2 sibling vertical columns of short links)
+      const isStructuralFooterCol = (c: SceneNode): c is FrameNode => {
+        if (c.type !== "FRAME" || c.children.length < 2) return false;
+        const cl = (c.name || "").toLowerCase();
+        if (/(col|link|shop|support|company|menu|atelier|brand|info|contact|service|address|social)/.test(cl)) return true;
+        const tKids = c.findAll((x) => x.type === "TEXT") as TextNode[];
+        return tKids.length >= 2 && tKids.length <= 10 && tKids.every((t) => toNum(t.fontSize, 13) <= 18 && (t.characters || "").length <= 42);
+      };
+
+      let colFrames = sec.children.filter(isStructuralFooterCol) as FrameNode[];
+      // If a brand intro column + link columns exist side-by-side in a nested wrapper, preserve them cleanly
+      if (colFrames.length >= 2 && colFrames[0]) {
+        const firstIdx = sec.children.indexOf(colFrames[0]);
+        const footerRow = figma.createFrame();
+        footerRow.name = "Footer Columns";
+        footerRow.layoutMode = "HORIZONTAL";
+        footerRow.itemSpacing = 48;
+        footerRow.primaryAxisAlignItems = "SPACE_BETWEEN";
+        footerRow.counterAxisAlignItems = "MIN";
+        footerRow.fills = [];
+        const colW = Math.round((contentWidth - 48 * (colFrames.length - 1)) / colFrames.length);
+        for (const cf of colFrames) {
+          safeSetLayoutMode(cf, "VERTICAL");
+          safeSetCounterAlign(cf, "MIN");
+          safeSetItemSpacing(cf, 10);
+          footerRow.appendChild(cf);
+          lockVerticalColumnFill(cf, colW);
+          for (const t of cf.children) {
+            if (t.type === "TEXT") {
+              try { t.textAlignHorizontal = "LEFT"; } catch { }
+              formatResponsiveTextNode(t, "VERTICAL", colW);
+            }
+          }
+        }
+        sec.insertChild(Math.max(0, firstIdx), footerRow);
+        lockHorizontalFullWidth(footerRow, contentWidth);
+      }
+      for (const ch of sec.children) {
+        if (ch.type === "TEXT") {
+          if (secCentered) try { ch.textAlignHorizontal = "CENTER"; } catch { }
+          formatResponsiveTextNode(ch, "VERTICAL", contentWidth);
+        }
+      }
+      continue;
+    }
+
+    // Hero Section: analyze whether Copy+Visual Split Hero OR Centered Typographic/Full-Bleed Hero
+    const isHeroCandidate =
+      !processedHero &&
+      (sLower.includes("hero") || sIdx <= foundHeaderIdx + 3) &&
+      sec.children.length >= 2 &&
+      !(sec.children.filter((c) => isCardCandidate(c)).length >= 2);
+
+    await upscaleNodeTypography(sec, isHeroCandidate);
+
+    if (isHeroCandidate) {
+      processedHero = true;
+      safeSetPadding(sec, isDesktop ? 64 : 44, gutterX, isDesktop ? 72 : 48, gutterX);
+      safeSetItemSpacing(sec, 48);
+
+      const copyNodes: SceneNode[] = [];
+      const visualNodes: SceneNode[] = [];
+
+      for (const ch of sec.children) {
+        const cl = (ch.name || "").toLowerCase();
+        const hasImg = hasImageContent(ch);
+        const isExplicitVisual =
+          (hasImg || cl.includes("photo") || cl.includes("mockup") || cl.includes("hero img") || cl.includes("illustration") || cl.includes("preview")) &&
+          ch.height >= 120 &&
+          !(ch.type === "FRAME" && (ch as FrameNode).findAll((t) => t.type === "TEXT").length >= 3);
+
+        if (isExplicitVisual && visualNodes.length === 0) {
+          visualNodes.push(ch);
+        } else {
+          copyNodes.push(ch);
+        }
+      }
+
+      if (isDesktop && copyNodes.length >= 1 && visualNodes.length === 1 && !sec.children.some((c) => c.name === "Hero Editorial Copy")) {
+        // 2-Column Web Split Hero (Content Left + Visual Right)
+        safeSetLayoutMode(sec, "HORIZONTAL");
+        safeSetPrimaryAlign(sec, "SPACE_BETWEEN");
+        safeSetCounterAlign(sec, "CENTER");
+        safeSetItemSpacing(sec, 56);
+        lockHorizontalFullWidth(sec, targetWidth);
+
+        const copyCol = figma.createFrame();
+        copyCol.name = "Hero Editorial Copy";
+        copyCol.layoutMode = "VERTICAL";
+        copyCol.itemSpacing = 22;
+        copyCol.fills = [];
+        const copyW = Math.round(contentWidth * 0.5);
+
+        for (const cn of copyNodes) {
+          copyCol.appendChild(cn);
+        }
+        promoteCompactStacksToHorizontal(copyCol, copyW, 0);
+        groupAdjacentButtonsHorizontal(copyCol);
+
+        const visualNode = visualNodes[0];
+        if (visualNode) {
+          const visW = Math.round(contentWidth * 0.45);
+          if (visualNode.type === "FRAME" && visualNode.children.length >= 2) {
+            safeSetLayoutMode(visualNode, "VERTICAL");
+            safeSetCounterAlign(visualNode, "MIN");
+            safeSetItemSpacing(visualNode, 12);
+            try {
+              visualNode.primaryAxisSizingMode = "AUTO";
+              visualNode.counterAxisSizingMode = "FIXED";
+              visualNode.resize(visW, Math.max(360, Math.round(visW * 0.95)));
+              visualNode.layoutSizingHorizontal = "FIXED";
+              visualNode.layoutSizingVertical = "HUG";
+            } catch { }
+            const innerVPad = toNum(visualNode.paddingLeft, 0) + toNum(visualNode.paddingRight, 0);
+            const innerVisW = Math.max(220, visW - innerVPad);
+            for (const vc of visualNode.children) {
+              if (hasImageContent(vc)) {
+                fitDesktopMediaSize(vc, innerVisW, 340, 480, true);
+              } else if (vc.type === "FRAME") {
+                try {
+                  vc.layoutSizingHorizontal = "HUG";
+                  vc.layoutSizingVertical = "HUG";
+                } catch { }
+              }
+            }
+          } else {
+            fitDesktopMediaSize(visualNode, visW, 340, 520, false);
+          }
+          if ("cornerRadius" in visualNode && toNum((visualNode as any).cornerRadius, 0) < 8) {
+            safeSetCornerRadius(visualNode, 12);
+          }
+
+          sec.appendChild(copyCol);
+          sec.appendChild(visualNode);
+          lockVerticalColumnFill(copyCol, copyW);
+          fillSplitColumnChildren(copyCol, copyW, false);
+          try {
+            if ("layoutSizingHorizontal" in visualNode) (visualNode as any).layoutSizingHorizontal = "FIXED";
+          } catch { }
+          lockHorizontalFullWidth(sec, targetWidth);
+        }
+        continue;
+      } else if (visualNodes.length === 0) {
+        // Typographic / Full-Bleed Hero without separate side visual -> Centered Hero Composition
+        const heroCentered = secCentered || copyNodes.some((n) => hasCenteredIntent(n)) || true;
+        safeSetLayoutMode(sec, "VERTICAL");
+        safeSetPrimaryAlign(sec, "CENTER");
+        safeSetCounterAlign(sec, heroCentered ? "CENTER" : "MIN");
+        safeSetItemSpacing(sec, 24);
+        promoteCompactStacksToHorizontal(sec, Math.min(contentWidth, 820), 0);
+        groupAdjacentButtonsHorizontal(sec);
+        const heroMaxTextW = Math.min(contentWidth, 800);
+        for (const ch of sec.children) {
+          if (ch.type === "TEXT") {
+            if (heroCentered) try { ch.textAlignHorizontal = "CENTER"; } catch { }
+            formatResponsiveTextNode(ch, "VERTICAL", heroMaxTextW);
+          } else if (ch.type === "FRAME") {
+            const r = classifyResponsiveRole(ch, sec, workingFrame);
+            if (r === "BUTTON_CTA" || r === "BUTTON_INLINE" || r === "BADGE_OR_CHIP" || (ch.name || "").includes("CTA Buttons")) {
+              try {
+                ch.layoutSizingHorizontal = "HUG";
+                ch.layoutSizingVertical = "HUG";
+              } catch { }
+            } else {
+              if (heroCentered && ch.layoutMode === "VERTICAL") safeSetCounterAlign(ch, "CENTER");
+              try {
+                ch.layoutSizingHorizontal = ch.layoutMode === "HORIZONTAL" && ch.children.length <= 3 ? "HUG" : "FILL";
+                ch.layoutSizingVertical = "HUG";
+              } catch { }
+              for (const sub of ch.children) {
+                if (sub.type === "TEXT") {
+                  if (heroCentered) try { sub.textAlignHorizontal = "CENTER"; } catch { }
+                  formatResponsiveTextNode(sub, ch.layoutMode, heroMaxTextW);
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    // Mid-Page Editorial Spotlight Split (Copy + Visual, no multi-card grid) OR Banner Split (Copy + Single CTA/Form)
+    const cardKidsInSec = sec.children.filter((c) => isCardCandidate(c));
+    const hasSectionVisual = sec.children.find(
+      (c) =>
+        !isCardCandidate(c) &&
+        hasImageContent(c) &&
+        c.height >= 140 &&
+        c.type === "FRAME" &&
+        (c as FrameNode).findAll((t) => t.type === "TEXT").length <= 2
+    );
+    const hasBannerActionOrForm = sec.children.find((c) => {
+      if (c.type !== "FRAME") return false;
+      const r = classifyResponsiveRole(c, sec, workingFrame);
+      const nl = (c.name || "").toLowerCase();
+      return r === "BUTTON_CTA" || r === "BUTTON_INLINE" || nl.includes("form") || nl.includes("input");
+    });
+    const isBannerStyle =
+      cardKidsInSec.length === 0 &&
+      !hasSectionVisual &&
+      Boolean(hasBannerActionOrForm) &&
+      sec.children.length <= 5 &&
+      (Array.isArray(sec.fills) && sec.fills.some((f) => f.visible !== false));
+
+    if (
+      isDesktop &&
+      cardKidsInSec.length === 0 &&
+      hasSectionVisual &&
+      sec.children.length >= 2 &&
+      !sec.children.some((c) => c.name === "Editorial Copy Stack")
+    ) {
+      // Mid-page 2-Column Editorial Feature Spotlight Split (alternating Left/Right visual)
+      const copyNodes = sec.children.filter((c) => c !== hasSectionVisual);
+      safeSetLayoutMode(sec, "HORIZONTAL");
+      safeSetPrimaryAlign(sec, "SPACE_BETWEEN");
+      safeSetCounterAlign(sec, "CENTER");
+      safeSetPadding(sec, 64, gutterX, 64, gutterX);
+      safeSetItemSpacing(sec, 56);
+      lockHorizontalFullWidth(sec, targetWidth);
+
+      const copyW = Math.round(contentWidth * 0.48);
+      const copyCol = figma.createFrame();
+      copyCol.name = "Editorial Copy Stack";
+      copyCol.layoutMode = "VERTICAL";
+      copyCol.itemSpacing = 18;
+      copyCol.fills = [];
+      for (const cn of copyNodes) {
+        copyCol.appendChild(cn);
+      }
+      expandCardStacksToGrids(copyCol, copyW, 0);
+      promoteCompactStacksToHorizontal(copyCol, copyW, 0);
+      groupAdjacentButtonsHorizontal(copyCol);
+
+      const visW = Math.round(contentWidth * 0.46);
+      fitDesktopMediaSize(hasSectionVisual, visW, 280, 460, false);
+      const visualFirst = spotlightSplitCount % 2 === 1;
+      spotlightSplitCount++;
+
+      if (visualFirst) {
+        sec.appendChild(hasSectionVisual);
+        sec.appendChild(copyCol);
+      } else {
+        sec.appendChild(copyCol);
+        sec.appendChild(hasSectionVisual);
+      }
+      lockVerticalColumnFill(copyCol, copyW);
+      fillSplitColumnChildren(copyCol, copyW, false);
+      try {
+        if ("layoutSizingHorizontal" in hasSectionVisual) (hasSectionVisual as any).layoutSizingHorizontal = "FIXED";
+      } catch { }
+      lockHorizontalFullWidth(sec, targetWidth);
+      continue;
+    }
+
+    if (
+      isDesktop &&
+      isBannerStyle &&
+      hasBannerActionOrForm &&
+      !sec.children.some((c) => c.name === "Banner Copy Stack")
+    ) {
+      // Split Promotional / Newsletter / Concierge Banner (Copy Left + CTA/Form Right)
+      const copyNodes = sec.children.filter((c) => c !== hasBannerActionOrForm);
+      safeSetLayoutMode(sec, "HORIZONTAL");
+      safeSetPrimaryAlign(sec, "SPACE_BETWEEN");
+      safeSetCounterAlign(sec, "CENTER");
+      safeSetPadding(sec, 48, gutterX, 48, gutterX);
+      safeSetItemSpacing(sec, 40);
+      lockHorizontalFullWidth(sec, targetWidth);
+
+      const copyW = Math.round(contentWidth * 0.56);
+      const copyCol = figma.createFrame();
+      copyCol.name = "Banner Copy Stack";
+      copyCol.layoutMode = "VERTICAL";
+      copyCol.itemSpacing = 10;
+      copyCol.fills = [];
+      for (const cn of copyNodes) {
+        copyCol.appendChild(cn);
+      }
+      const bannerAction = hasBannerActionOrForm as FrameNode;
+      sec.appendChild(copyCol);
+      sec.appendChild(bannerAction);
+      lockVerticalColumnFill(copyCol, copyW);
+      fillSplitColumnChildren(copyCol, copyW, false);
+      if (bannerAction.layoutMode === "NONE") safeSetLayoutMode(bannerAction, "HORIZONTAL");
+      safeSetCounterAlign(bannerAction, "CENTER");
+      if (isFormOrInputContainer(bannerAction) && bannerAction.children.length >= 2) {
+        const formW = Math.min(480, Math.round(contentWidth * 0.38));
+        try {
+          bannerAction.layoutMode = "HORIZONTAL";
+          bannerAction.primaryAxisSizingMode = "FIXED";
+          bannerAction.counterAxisSizingMode = "AUTO";
+          bannerAction.itemSpacing = 12;
+          bannerAction.resize(formW, Math.max(44, bannerAction.height));
+          bannerAction.layoutSizingHorizontal = "FIXED";
+          bannerAction.layoutSizingVertical = "HUG";
+        } catch { }
+        for (const fc of bannerAction.children) {
+          if (fc.type === "FRAME") {
+            const fl = (fc.name || "").toLowerCase();
+            if (fl.includes("input") || fl.includes("email") || fl.includes("field")) {
+              try {
+                fc.layoutSizingHorizontal = "FILL";
+                fc.layoutSizingVertical = "FIXED";
+              } catch { }
+            } else {
+              try {
+                fc.layoutSizingHorizontal = "HUG";
+                fc.layoutSizingVertical = "FIXED";
+              } catch { }
+            }
+          }
+        }
+      } else {
+        try {
+          bannerAction.layoutSizingHorizontal = "HUG";
+          bannerAction.layoutSizingVertical = "HUG";
+        } catch { }
+      }
+      for (const bt of bannerAction.children) {
+        if (bt.type === "TEXT") formatResponsiveTextNode(bt, "HORIZONTAL", 260);
+      }
+      lockHorizontalFullWidth(sec, targetWidth);
+      continue;
+    }
+
+    // Standard Content Sections: Smart Section Header (Split vs Centered) + Multi-Col Card Grids + Horizontal Compact Rows
+    if (sec.layoutMode === "NONE" || (sec.layoutMode as string) === "GRID") {
+      safeSetLayoutMode(sec, "VERTICAL");
+    }
+    safeSetPadding(sec, isDesktop ? 64 : 44, gutterX, isDesktop ? 64 : 44, gutterX);
+    if (sec.layoutMode === "VERTICAL") {
+      safeSetItemSpacing(sec, 32);
+      safeSetPrimaryAlign(sec, "MIN");
+      safeSetCounterAlign(sec, secCentered ? "CENTER" : "MIN");
+    }
+
+    structureSectionHeader(sec, contentWidth, secCentered);
+    expandCardStacksToGrids(sec, contentWidth, 0);
+    promoteCompactStacksToHorizontal(sec, contentWidth, 0);
+    convertNestedCardLayouts(sec, contentWidth, 0);
+
+    // If a single wide standalone card remains in section, adapt it cleanly as a horizontal web feature card if appropriate
+    for (const ch of [...sec.children]) {
+      if (ch.type === "FRAME" && isCardCandidate(ch) && !(ch.name || "").includes("Grid")) {
+        polishDesktopCard(ch, contentWidth, 1);
+      }
+    }
+
+    // Asymmetric Editorial Split: Contrast/Colored Section with concise Copy + Badges on Left + 2-Card Grid on Right (e.g. "Ethos")
+    if (isDesktop && contentWidth >= 1000 && sec.layoutMode === "VERTICAL" && !secCentered) {
+      const gridChildren = sec.children.filter(
+        (c): c is FrameNode => c.type === "FRAME" && (c.name || "").includes("Desktop 2-Column Grid")
+      );
+      const hasSectionBgFill = Array.isArray(sec.fills) && sec.fills.some((fl) => fl.visible !== false);
+      const secBgColor = getSolidColor(sec);
+      const differsFromRoot =
+        Boolean(secBgColor && rootBg && (Math.abs(lum(secBgColor) - lum(rootBg)) > 0.15));
+      if (
+        gridChildren.length === 1 &&
+        gridChildren[0] &&
+        (hasSectionBgFill && (differsFromRoot || isDarkTheme || /(ethos|about|story|mission|split|craft)/.test(sLower))) &&
+        sec.children.length <= 5
+      ) {
+        const twoColGrid = gridChildren[0];
+        const copySideNodes = sec.children.filter((c) => c !== twoColGrid);
+        if (copySideNodes.length >= 1) {
+          const leftW = Math.round(contentWidth * 0.44);
+          const rightW = Math.round(contentWidth * 0.51);
+          const leftCol = figma.createFrame();
+          leftCol.name = "Editorial Copy Stack";
+          leftCol.layoutMode = "VERTICAL";
+          leftCol.itemSpacing = 18;
+          leftCol.fills = [];
+          for (const cn of copySideNodes) {
+            leftCol.appendChild(cn);
+          }
+
+          safeSetLayoutMode(sec, "HORIZONTAL");
+          safeSetPrimaryAlign(sec, "SPACE_BETWEEN");
+          safeSetCounterAlign(sec, "CENTER");
+          safeSetPadding(sec, 64, gutterX, 64, gutterX);
+          safeSetItemSpacing(sec, 48);
+          sec.appendChild(leftCol);
+          sec.appendChild(twoColGrid);
+          lockVerticalColumnFill(leftCol, leftW);
+          fillSplitColumnChildren(leftCol, leftW, false);
+
+          const cardSlice = [...twoColGrid.children].filter((k): k is FrameNode => k.type === "FRAME");
+          const cardGap = 20;
+          const halfW = Math.round((rightW - cardGap * Math.max(1, cardSlice.length - 1)) / Math.max(1, cardSlice.length));
+          twoColGrid.itemSpacing = cardGap;
+          for (const c of cardSlice) {
+            polishDesktopCard(c, halfW, cardSlice.length);
+          }
+          lockHorizontalFullWidth(twoColGrid, rightW);
+          try {
+            twoColGrid.layoutSizingHorizontal = "FIXED";
+            twoColGrid.resize(rightW, twoColGrid.height);
+          } catch { }
+          lockHorizontalFullWidth(sec, targetWidth);
+          continue;
+        }
+      }
+    }
+
+    if (sec.layoutMode === "VERTICAL") {
+      groupAdjacentButtonsHorizontal(sec);
+    }
+
+    for (const ch of sec.children) {
+      if (ch.type === "TEXT") {
+        if (secCentered || hasCenteredIntent(ch)) {
+          try { ch.textAlignHorizontal = "CENTER"; } catch { }
+        }
+        formatResponsiveTextNode(ch, sec.layoutMode, Math.min(contentWidth, 760));
+      } else if (ch.type === "FRAME" && !isCardCandidate(ch)) {
+        const cnLower = (ch.name || "").toLowerCase();
+        if (
+          cnLower.includes("desktop ") ||
+          cnLower.includes("section header") ||
+          cnLower.includes("centered section") ||
+          cnLower.includes("split row copy")
+        ) {
+          continue;
+        }
+        const r = classifyResponsiveRole(ch, sec, workingFrame);
+        if (r === "BUTTON_CTA" || r === "BUTTON_INLINE" || r === "BADGE_OR_CHIP" || cnLower.includes("cta buttons")) {
+          try {
+            ch.layoutSizingHorizontal = "HUG";
+            ch.layoutSizingVertical = "HUG";
+          } catch { }
+        } else if (hasImageContent(ch) && ch.height >= 140 && ch.children.length <= 2) {
+          fitDesktopMediaSize(ch, contentWidth, 260, 520);
+        } else if (ch.layoutMode === "HORIZONTAL") {
+          lockHorizontalFullWidth(ch, contentWidth);
+          for (const sub of ch.children) {
+            if (sub.type === "TEXT") {
+              formatResponsiveTextNode(sub, "HORIZONTAL", Math.round(contentWidth / Math.max(1, ch.children.length)));
+            }
+          }
+        } else {
+          lockVerticalColumnFill(ch, contentWidth);
+          for (const sub of ch.children) {
+            if (sub.type === "TEXT") {
+              if (hasCenteredIntent(ch) || hasCenteredIntent(sub)) {
+                try { sub.textAlignHorizontal = "CENTER"; } catch { }
+              }
+              formatResponsiveTextNode(sub, ch.layoutMode, Math.min(contentWidth, 760));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  try {
+    figma.currentPage.selection = [workingFrame];
+    figma.viewport.scrollAndZoomIntoView([workingFrame]);
+  } catch { }
+
+  return {
+    success: true,
+    frameId: workingFrame.id,
+    frameName: workingFrame.name,
+    targetWidth,
+    width: Math.round(workingFrame.width),
+    height: Math.round(workingFrame.height),
+    sectionsAdjusted,
+    textNodesScaled,
+    gridsReflowed,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. DIRECT TREE REFLOW
+// ─────────────────────────────────────────────────────────────────────────────
+
 async function reflowDirectTree(
   sourceNode: FrameNode,
   targetWidth: number = 412,
@@ -3377,7 +5680,7 @@ async function reflowDirectTree(
     if (headerIdx > 0) {
       try {
         const headerNode = currentChildren[headerIdx];
-        workingFrame.insertChild(0, headerNode);
+        if (headerNode) workingFrame.insertChild(0, headerNode);
       } catch (e) { }
     }
   }
@@ -3461,14 +5764,27 @@ async function reflowDirectTree(
             frame.layoutSizingHorizontal = "FILL";
           } catch { }
 
-          if (isHeaderOrNav) {
+          if (isHeaderOrNav && targetWidth <= 520) {
             compactMobileNavbar(frame, targetWidth);
+            return;
+          } else if (isHeaderOrNav) {
+            safeSetLayoutMode(frame, "HORIZONTAL");
+            safeSetPrimaryAlign(frame, "SPACE_BETWEEN");
+            safeSetCounterAlign(frame, "CENTER");
+            safeSetPadding(frame, 16, horizontalPadding, 16, horizontalPadding);
+            for (const navChild of frame.children) {
+              if ((navChild.name || "").toLowerCase().includes("hamburger") || (navChild.name || "").toLowerCase().includes("menu button")) {
+                navChild.visible = false;
+              } else if (navChild.type === "FRAME") {
+                navChild.visible = true;
+              }
+            }
             return;
           }
 
           if (frame.layoutMode === "NONE" || (frame.layoutMode as string) === "GRID") {
             safeSetLayoutMode(frame, "VERTICAL");
-            safeSetItemSpacing(frame, 16);
+            safeSetItemSpacing(frame, targetWidth <= 520 ? 16 : 28);
             safeSetPrimaryAlign(frame, "MIN");
             safeSetCounterAlign(frame, "MIN");
           }
@@ -3477,14 +5793,25 @@ async function reflowDirectTree(
           const pt = toNum(frame.paddingTop);
           const pb = toNum(frame.paddingBottom);
 
-          safeSetPadding(
-            frame,
-            Math.min(28, Math.max(16, pt)),
-            16,
-            Math.min(28, Math.max(16, pb)),
-            16
-          );
-          safeSetItemSpacing(frame, Math.min(20, Math.max(12, toNum(frame.itemSpacing))));
+          if (targetWidth <= 520) {
+            safeSetPadding(
+              frame,
+              Math.min(28, Math.max(16, pt)),
+              16,
+              Math.min(28, Math.max(16, pb)),
+              16
+            );
+            safeSetItemSpacing(frame, Math.min(20, Math.max(12, toNum(frame.itemSpacing))));
+          } else {
+            safeSetPadding(
+              frame,
+              Math.max(32, Math.min(72, pt || 48)),
+              horizontalPadding,
+              Math.max(32, Math.min(72, pb || 48)),
+              horizontalPadding
+            );
+            safeSetItemSpacing(frame, Math.max(20, toNum(frame.itemSpacing)));
+          }
 
           if (frame.layoutMode !== "NONE") {
             try {
@@ -3607,7 +5934,8 @@ async function reflowDirectTree(
           if (frame.width > availableWidth || frame.width < availableWidth * 0.8) {
             const ratio = frame.height / Math.max(1, frame.width);
             const newW = availableWidth;
-            const newH = Math.max(120, Math.min(320, Math.round(newW * (ratio || 0.56))));
+            const maxMediaH = targetWidth <= 520 ? 320 : 540;
+            const newH = Math.max(120, Math.min(maxMediaH, Math.round(newW * (ratio || 0.56))));
             try {
               frame.resize(newW, newH);
             } catch { }
@@ -3678,13 +6006,14 @@ async function reflowDirectTree(
           if (frame.height < 48) {
             try { frame.resize(frame.width, 48); } catch { }
           }
+          const fillBtn = targetWidth <= 520 || availableWidth <= 420;
           try {
             frame.layoutPositioning = "AUTO";
-            frame.layoutSizingHorizontal = "FILL";
-            frame.layoutAlign = "STRETCH";
+            frame.layoutSizingHorizontal = fillBtn ? "FILL" : "HUG";
+            if (fillBtn) frame.layoutAlign = "STRETCH";
             frame.layoutSizingVertical = "HUG";
           } catch {
-            try { frame.layoutAlign = "STRETCH"; } catch { }
+            try { if (fillBtn) frame.layoutAlign = "STRETCH"; } catch { }
           }
         } else if (role === "BUTTON_INLINE") {
           if (frame.layoutMode === "NONE") safeSetLayoutMode(frame, "HORIZONTAL");
@@ -3708,11 +6037,12 @@ async function reflowDirectTree(
             frame.layoutSizingVertical = "FIXED";
           } catch { }
         } else if (role === "CARD_OR_BOX") {
-          // Cards MUST ALWAYS take VERTICAL flow on mobile!
-          safeSetLayoutMode(frame, "VERTICAL");
+          if (targetWidth <= 520 || frame.layoutMode === "NONE") {
+            safeSetLayoutMode(frame, "VERTICAL");
+          }
           safeSetPrimaryAlign(frame, "MIN");
           safeSetCounterAlign(frame, "MIN");
-          safeSetPadding(frame, 16, 16, 16, 16);
+          safeSetPadding(frame, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20);
           safeSetItemSpacing(frame, 12);
           if (toNum(frame.cornerRadius) < 8) {
             safeSetCornerRadius(frame, 14);
@@ -3723,10 +6053,15 @@ async function reflowDirectTree(
             frame.layoutAlign = "STRETCH";
           } catch { }
         } else if (role === "SECTION") {
-          if (toNum(frame.paddingLeft) < 14) safeSetPadding(frame, undefined, undefined, undefined, 16);
-          if (toNum(frame.paddingRight) < 14) safeSetPadding(frame, undefined, 16, undefined, undefined);
-          safeSetPadding(frame, 20, undefined, 24, undefined);
-          safeSetItemSpacing(frame, 16);
+          if (targetWidth <= 520) {
+            if (toNum(frame.paddingLeft) < 14) safeSetPadding(frame, undefined, undefined, undefined, 16);
+            if (toNum(frame.paddingRight) < 14) safeSetPadding(frame, undefined, 16, undefined, undefined);
+            safeSetPadding(frame, 20, undefined, 24, undefined);
+            safeSetItemSpacing(frame, 16);
+          } else {
+            safeSetPadding(frame, 48, horizontalPadding, 48, horizontalPadding);
+            safeSetItemSpacing(frame, 24);
+          }
         } else {
           // CONTAINER (transparent structural wrapper, div, col, row, inner):
           if ((frame.layoutMode === "NONE" || (frame.layoutMode as string) === "GRID") && frame.children && frame.children.length > 0) {
@@ -3812,15 +6147,21 @@ async function reflowDirectTree(
           const oldSize = textNode.fontSize;
           let newSize = oldSize;
 
-          if (oldSize >= 44) {
-            newSize = targetWidth <= 480 ? Math.round(oldSize * 0.55) : Math.round(oldSize * 0.75);
-            newSize = Math.max(24, Math.min(30, newSize));
-          } else if (oldSize >= 28) {
-            newSize = targetWidth <= 480 ? Math.round(oldSize * 0.7) : Math.round(oldSize * 0.85);
-            newSize = Math.max(18, Math.min(22, newSize));
-          } else if (oldSize >= 20) {
-            newSize = targetWidth <= 480 ? Math.round(oldSize * 0.8) : Math.round(oldSize * 0.9);
-            newSize = Math.max(14, Math.min(17, newSize));
+          if (targetWidth <= 520) {
+            if (oldSize >= 44) {
+              newSize = Math.max(24, Math.min(30, Math.round(oldSize * 0.55)));
+            } else if (oldSize >= 28) {
+              newSize = Math.max(18, Math.min(22, Math.round(oldSize * 0.7)));
+            } else if (oldSize >= 20) {
+              newSize = Math.max(14, Math.min(17, Math.round(oldSize * 0.8)));
+            }
+          } else if (sourceNode.width <= 560) {
+            // Mobile source -> wider viewport in direct mode: gently upscale instead of shrinking
+            if (oldSize >= 22) {
+              newSize = Math.min(52, Math.round(oldSize * 1.45));
+            } else if (oldSize >= 18) {
+              newSize = Math.min(34, Math.round(oldSize * 1.25));
+            }
           }
 
           if (newSize !== oldSize) {
@@ -3872,11 +6213,13 @@ async function reflowDirectTree(
     }
   }
 
-  // Post-order safety normalization: ensure all cards and containers fill width and hug height
-  try {
-    fixAllCardsAndContainers(workingFrame, targetWidth);
-  } catch (fixErr) {
-    console.warn("[ResponsiveConverter] fixAllCardsAndContainers error:", fixErr);
+  // Post-order safety normalization: only apply mobile-centric card vertical stacking on mobile targets
+  if (targetWidth <= 520) {
+    try {
+      fixAllCardsAndContainers(workingFrame, targetWidth);
+    } catch (fixErr) {
+      console.warn("[ResponsiveConverter] fixAllCardsAndContainers error:", fixErr);
+    }
   }
 
   try {

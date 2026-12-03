@@ -143,7 +143,15 @@ export const ResponsiveView: React.FC = () => {
       if (msg.type === "CANVAS_SELECTION_RESULT") {
         const selection = msg.payload?.selection || [];
         if (selection.length > 0 && selection[0].type === "FRAME") {
-          setSelectedFrame(selection[0]);
+          const picked = selection[0];
+          setSelectedFrame(picked);
+          if (picked.width <= 540) {
+            setActiveCategory("desktop");
+            setSelectedPresetId("desktop-1440");
+          } else if (picked.width >= 900) {
+            setActiveCategory("mobile");
+            setSelectedPresetId("mobile-412");
+          }
         } else {
           setSelectedFrame(null);
         }
@@ -444,11 +452,13 @@ export const ResponsiveView: React.FC = () => {
           >
             <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700, fontSize: "11.5px", color: "var(--text-primary)" }}>
               <span>✨</span>
-              <span>Smart Mobile</span>
+              <span>{targetWidth >= 900 ? "Smart Desktop Web" : targetWidth >= 600 ? "Smart Tablet" : "Smart Mobile"}</span>
               <span style={{ fontSize: "9px", background: "var(--color-primary, #6366f1)", color: "#fff", padding: "1px 5px", borderRadius: "4px" }}>PRO</span>
             </div>
             <span style={{ fontSize: "10px", color: "var(--text-muted)", lineHeight: 1.3 }}>
-              Mobile-first components (2-col grid, 1-col cards, navbar) with 100% asset preservation.
+              {targetWidth >= 900
+                ? "Web navbar, split 2-col hero, multi-column card grids & desktop footer with 100% asset preservation."
+                : "Mobile-first components (2-col grid, 1-col cards, navbar) with 100% asset preservation."}
             </span>
           </div>
 
@@ -498,7 +508,9 @@ export const ResponsiveView: React.FC = () => {
             checked={reflowGrids}
             onChange={(e) => setReflowGrids(e.target.checked)}
           />
-          Reflow multi-column grids (4-col & 2-col to mobile stack)
+          {targetWidth >= 700
+            ? "Expand card stacks into multi-column web grids"
+            : "Reflow multi-column grids (4-col & 2-col to mobile stack)"}
         </label>
 
         <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "11.5px", color: "var(--text-secondary)", cursor: "pointer" }}>
