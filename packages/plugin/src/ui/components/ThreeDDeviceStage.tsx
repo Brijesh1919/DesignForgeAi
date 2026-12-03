@@ -25,6 +25,7 @@ export interface BackgroundConfig {
   gradientEnd: string;
   gradientAngle: number;
   scenePreset: StudioScenePreset;
+  showSceneProps?: boolean;
   imageDataUrl?: string | null;
 }
 
@@ -916,6 +917,288 @@ function getWindowLeafGoboTexture(preset: StudioScenePreset): THREE.CanvasTextur
   tex.colorSpace = THREE.SRGBColorSpace;
   GOBO_TEX_CACHE[preset] = tex;
   return tex;
+}
+
+/** Builds understated, non-distracting 3D props around the desk/studio perimeter for realistic scale & warmth */
+function addMinimalSceneProps(
+  deskGroup: THREE.Group,
+  preset: StudioScenePreset,
+  deviceType: DeviceType,
+  bottomY: number,
+  camYawAngle: number
+) {
+  const propsPivot = new THREE.Group();
+  propsPivot.position.set(0, bottomY, 0);
+  // Orbit gently with camera so perimeter props always frame outer edges without ever occluding the screen
+  propsPivot.rotation.y = camYawAngle * 0.72;
+
+  const sideOffset = deviceType === "macbook" ? 2.95 : deviceType === "ipad" ? 2.45 : 2.15;
+
+  const setShadows = (obj: THREE.Object3D) => {
+    obj.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+  };
+
+  if (preset === "warm-wood") {
+    // 1. Back-Left: Minimal Matte Stoneware Planter with slender Olive/Eucalyptus sprig
+    const potGroup = new THREE.Group();
+    const potPts = [
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(0.28, 0),
+      new THREE.Vector2(0.36, 0.34),
+      new THREE.Vector2(0.34, 0.62),
+      new THREE.Vector2(0.31, 0.62),
+      new THREE.Vector2(0.29, 0.38),
+      new THREE.Vector2(0, 0.38),
+    ];
+    const potMat = new THREE.MeshStandardMaterial({ color: 0xd9d1c5, roughness: 0.78, metalness: 0.02 });
+    const potMesh = new THREE.Mesh(new THREE.LatheGeometry(potPts, 32), potMat);
+    potGroup.add(potMesh);
+
+    const soil = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.28, 0.03, 24),
+      new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.95 })
+    );
+    soil.position.y = 0.52;
+    potGroup.add(soil);
+
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x566446, roughness: 0.72 });
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: 0x5f714e,
+      roughness: 0.64,
+      side: THREE.DoubleSide,
+    });
+    const leafShape = new THREE.Shape();
+    leafShape.moveTo(0, 0);
+    leafShape.quadraticCurveTo(0.11, 0.16, 0, 0.36);
+    leafShape.quadraticCurveTo(-0.11, 0.16, 0, 0);
+    const leafGeo = new THREE.ShapeGeometry(leafShape, 12);
+
+    const branches = [
+      { rx: 0.22, rz: -0.28, h: 0.92, leafY: 0.72, leafScale: 1.0 },
+      { rx: -0.18, rz: 0.24, h: 0.76, leafY: 0.6, leafScale: 0.85 },
+      { rx: 0.1, rz: 0.32, h: 0.66, leafY: 0.5, leafScale: 0.78 },
+    ];
+    for (const b of branches) {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.015, b.h, 8), stemMat);
+      stem.position.y = 0.5 + b.h / 2;
+      stem.rotation.set(b.rx, 0, b.rz);
+      potGroup.add(stem);
+
+      for (let li = 0; li < 3; li++) {
+        const leaf = new THREE.Mesh(leafGeo, leafMat);
+        leaf.scale.setScalar(b.leafScale * (1 - li * 0.12));
+        leaf.position.set(
+          Math.sin(b.rz) * (0.14 + li * 0.07),
+          0.56 + b.leafY * (0.45 + li * 0.25),
+          Math.sin(b.rx) * (0.12 + li * 0.06)
+        );
+        leaf.rotation.set(0.55 + li * 0.25, li * 2.1, b.rz * 1.4);
+        potGroup.add(leaf);
+      }
+    }
+    potGroup.position.set(-sideOffset - 0.15, 0, -1.95);
+    setShadows(potGroup);
+    propsPivot.add(potGroup);
+
+    // 2. Right Side: Low Matte Ceramic Espresso Cup & Saucer
+    const cupGroup = new THREE.Group();
+    const ceramicMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd4, roughness: 0.58, metalness: 0.04 });
+    const saucerPts = [
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(0.28, 0.005),
+      new THREE.Vector2(0.42, 0.055),
+      new THREE.Vector2(0.41, 0.068),
+      new THREE.Vector2(0.24, 0.025),
+      new THREE.Vector2(0, 0.022),
+    ];
+    cupGroup.add(new THREE.Mesh(new THREE.LatheGeometry(saucerPts, 32), ceramicMat));
+
+    const mugPts = [
+      new THREE.Vector2(0, 0.022),
+      new THREE.Vector2(0.18, 0.025),
+      new THREE.Vector2(0.23, 0.28),
+      new THREE.Vector2(0.21, 0.28),
+      new THREE.Vector2(0.16, 0.055),
+      new THREE.Vector2(0, 0.055),
+    ];
+    cupGroup.add(new THREE.Mesh(new THREE.LatheGeometry(mugPts, 32), ceramicMat));
+
+    const coffeeDisk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.195, 0.195, 0.015, 24),
+      new THREE.MeshStandardMaterial({ color: 0x2d1d12, roughness: 0.25, metalness: 0.08 })
+    );
+    coffeeDisk.position.y = 0.23;
+    cupGroup.add(coffeeDisk);
+
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.022, 12, 24, Math.PI * 1.15), ceramicMat);
+    handle.position.set(0.21, 0.17, 0);
+    handle.rotation.z = -Math.PI * 0.55;
+    cupGroup.add(handle);
+
+    cupGroup.position.set(sideOffset + 0.12, 0, -0.55);
+    setShadows(cupGroup);
+    propsPivot.add(cupGroup);
+  } else if (preset === "dark-desk") {
+    // 1. Left Side: Minimal Charcoal Linen Hardbound Notebook & Dark Anodized Stylus Pen
+    const noteGroup = new THREE.Group();
+    const coverGeo = new THREE.ExtrudeGeometry(createRoundedRectShape(1.12, 1.54, 0.04), {
+      depth: 0.075,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+    });
+    coverGeo.rotateX(-Math.PI / 2);
+    const coverMesh = new THREE.Mesh(
+      coverGeo,
+      new THREE.MeshStandardMaterial({ color: 0x1b1e25, roughness: 0.88, metalness: 0.05 })
+    );
+    coverMesh.position.y = 0.008;
+    noteGroup.add(coverMesh);
+
+    const pages = new THREE.Mesh(
+      new THREE.BoxGeometry(1.04, 0.05, 1.46),
+      new THREE.MeshStandardMaterial({ color: 0xcfc9be, roughness: 0.92 })
+    );
+    pages.position.set(0.03, 0.045, 0);
+    noteGroup.add(pages);
+
+    const penBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.024, 0.024, 0.96, 16),
+      new THREE.MeshStandardMaterial({ color: 0x4b5260, roughness: 0.34, metalness: 0.78 })
+    );
+    penBody.rotation.z = Math.PI / 2;
+    penBody.rotation.y = 1.42;
+    penBody.position.set(0.18, 0.105, 0.08);
+    noteGroup.add(penBody);
+
+    noteGroup.rotation.y = 0.24;
+    noteGroup.position.set(-sideOffset - 0.15, 0, -0.95);
+    setShadows(noteGroup);
+    propsPivot.add(noteGroup);
+
+    // 2. Back-Right: Sculptural Matte Obsidian Vase with slim dried botanical stems
+    const vaseGroup = new THREE.Group();
+    const vasePts = [
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(0.24, 0),
+      new THREE.Vector2(0.32, 0.26),
+      new THREE.Vector2(0.19, 0.72),
+      new THREE.Vector2(0.14, 0.88),
+      new THREE.Vector2(0.11, 0.88),
+      new THREE.Vector2(0.14, 0.68),
+      new THREE.Vector2(0, 0.68),
+    ];
+    const vaseMat = new THREE.MeshStandardMaterial({ color: 0x262b34, roughness: 0.56, metalness: 0.18 });
+    vaseGroup.add(new THREE.Mesh(new THREE.LatheGeometry(vasePts, 32), vaseMat));
+
+    const twigMat = new THREE.MeshStandardMaterial({ color: 0x463d35, roughness: 0.9 });
+    for (const [rx, rz, len] of [
+      [0.14, -0.18, 0.72],
+      [-0.12, 0.16, 0.58],
+    ]) {
+      const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.013, len!, 8), twigMat);
+      twig.position.y = 0.78 + len! / 2;
+      twig.rotation.set(rx!, 0, rz!);
+      vaseGroup.add(twig);
+    }
+    vaseGroup.position.set(sideOffset + 0.2, 0, -2.1);
+    setShadows(vaseGroup);
+    propsPivot.add(vaseGroup);
+  } else if (preset === "studio-sweep") {
+    // 1. Back-Left: Sculptural Warm Travertine Plaster Arch Monolith (calm architectural balance)
+    const archW = 0.88;
+    const archH = 1.25;
+    const archShape = new THREE.Shape();
+    archShape.moveTo(-archW / 2, 0);
+    archShape.lineTo(-archW / 2, archH - archW / 2);
+    archShape.absarc(0, archH - archW / 2, archW / 2, Math.PI, 0, true);
+    archShape.lineTo(archW / 2, 0);
+    archShape.closePath();
+
+    const archGeo = new THREE.ExtrudeGeometry(archShape, {
+      depth: 0.26,
+      bevelEnabled: true,
+      bevelThickness: 0.025,
+      bevelSize: 0.025,
+      bevelSegments: 4,
+    });
+    const plasterMat = new THREE.MeshStandardMaterial({
+      color: 0xe2d9cc,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const archMesh = new THREE.Mesh(archGeo, plasterMat);
+    archMesh.position.set(-sideOffset - 0.15, 0.02, -1.95);
+    archMesh.rotation.y = 0.28;
+    setShadows(archMesh);
+    propsPivot.add(archMesh);
+
+    // 2. Right Side: Low Minimalist Limestone Ring Tray & Matte Ceramic Sphere Pebble
+    const trayPts = [
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(0.42, 0),
+      new THREE.Vector2(0.46, 0.08),
+      new THREE.Vector2(0.42, 0.08),
+      new THREE.Vector2(0.38, 0.028),
+      new THREE.Vector2(0, 0.028),
+    ];
+    const trayMesh = new THREE.Mesh(new THREE.LatheGeometry(trayPts, 36), plasterMat);
+    trayMesh.position.set(sideOffset + 0.15, 0, -1.05);
+    setShadows(trayMesh);
+    propsPivot.add(trayMesh);
+
+    const spherePebble = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xcfc4b4, roughness: 0.82 })
+    );
+    spherePebble.scale.set(1.15, 0.85, 1.0);
+    spherePebble.position.set(sideOffset + 0.06, 0.15, -1.02);
+    setShadows(spherePebble);
+    propsPivot.add(spherePebble);
+  } else {
+    // terrazzo: 1. Left Minimal Brushed Brass Cylinder Cup on Warm Terracotta Coaster + 2. Back-Right Matte Porcelain Bud Vase
+    const coaster = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.36, 0.36, 0.032, 32),
+      new THREE.MeshStandardMaterial({ color: 0xb67d59, roughness: 0.86 })
+    );
+    coaster.position.set(-sideOffset - 0.05, 0.016, -0.95);
+    setShadows(coaster);
+    propsPivot.add(coaster);
+
+    const brassCup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.21, 0.2, 0.42, 28),
+      new THREE.MeshStandardMaterial({ color: 0xc7aa7c, roughness: 0.42, metalness: 0.72 })
+    );
+    brassCup.position.set(-sideOffset - 0.05, 0.24, -0.95);
+    setShadows(brassCup);
+    propsPivot.add(brassCup);
+
+    const budPts = [
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(0.21, 0),
+      new THREE.Vector2(0.27, 0.24),
+      new THREE.Vector2(0.11, 0.62),
+      new THREE.Vector2(0.13, 0.76),
+      new THREE.Vector2(0.1, 0.76),
+      new THREE.Vector2(0.08, 0.56),
+      new THREE.Vector2(0, 0.56),
+    ];
+    const budVase = new THREE.Mesh(
+      new THREE.LatheGeometry(budPts, 32),
+      new THREE.MeshStandardMaterial({ color: 0xf1ebe1, roughness: 0.62 })
+    );
+    budVase.position.set(sideOffset + 0.22, 0, -1.9);
+    setShadows(budVase);
+    propsPivot.add(budVase);
+  }
+
+  deskGroup.add(propsPivot);
 }
 
 /** Soft radial contact shadow texture */
@@ -2353,6 +2636,10 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
         scene.fog = new THREE.FogExp2(fogHex, preset === "dark-desk" ? 0.044 : 0.028);
         scene.background = wallTex;
       }
+
+      if (background.showSceneProps !== false) {
+        addMinimalSceneProps(deskGroup, preset, deviceType, bottomY, camYawAngle);
+      }
     } else {
       // Free 360-degree floating 3D object transform
       pivot.rotation.order = "YXZ";
@@ -2403,6 +2690,7 @@ export const ThreeDDeviceStage = forwardRef<ThreeDStageHandle, ThreeDStudioProps
     shadowDepth,
     background.mode,
     background.scenePreset,
+    background.showSceneProps,
   ]);
 
   // Expose High-Res PNG Export combining Background + 3D WebGL Frame

@@ -144,6 +144,7 @@ export const Mockup3DView: React.FC = () => {
     gradientEnd: "#090B10",
     gradientAngle: 145,
     scenePreset: "dark-desk",
+    showSceneProps: true,
     imageDataUrl: null,
   });
 
@@ -1006,32 +1007,53 @@ export const Mockup3DView: React.FC = () => {
           )}
 
           {background.mode === "scene" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
-              {(
-                [
-                  { id: "dark-desk", label: "🌑 Slate Stone" },
-                  { id: "warm-wood", label: "🪵 Oak Table" },
-                  { id: "studio-sweep", label: "☀️ Light Studio" },
-                  { id: "terrazzo", label: "🪨 Terrazzo" },
-                ] as { id: StudioScenePreset; label: string }[]
-              ).map((sp) => (
-                <button
-                  key={sp.id}
-                  onClick={() => setBackground((prev) => ({ ...prev, scenePreset: sp.id }))}
-                  style={{
-                    padding: "5px 6px",
-                    borderRadius: "4px",
-                    fontSize: "9.5px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    background: background.scenePreset === sp.id ? "#3B82F6" : "var(--bg-tertiary)",
-                    color: background.scenePreset === sp.id ? "#FFFFFF" : "var(--text-secondary)",
-                    border: "1px solid var(--border-default)",
-                  }}
-                >
-                  {sp.label}
-                </button>
-              ))}
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
+                {(
+                  [
+                    { id: "dark-desk", label: "🌑 Slate Stone" },
+                    { id: "warm-wood", label: "🪵 Oak Table" },
+                    { id: "studio-sweep", label: "☀️ Light Studio" },
+                    { id: "terrazzo", label: "🪨 Terrazzo" },
+                  ] as { id: StudioScenePreset; label: string }[]
+                ).map((sp) => (
+                  <button
+                    key={sp.id}
+                    onClick={() => setBackground((prev) => ({ ...prev, scenePreset: sp.id }))}
+                    style={{
+                      padding: "5px 6px",
+                      borderRadius: "4px",
+                      fontSize: "9.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: background.scenePreset === sp.id ? "#3B82F6" : "var(--bg-tertiary)",
+                      color: background.scenePreset === sp.id ? "#FFFFFF" : "var(--text-secondary)",
+                      border: "1px solid var(--border-default)",
+                    }}
+                  >
+                    {sp.label}
+                  </button>
+                ))}
+              </div>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  fontSize: "10px",
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                  padding: "2px 2px 0",
+                }}
+              >
+                <span>Subtle Desk Props</span>
+                <input
+                  type="checkbox"
+                  checked={background.showSceneProps !== false}
+                  onChange={(e) => setBackground((prev) => ({ ...prev, showSceneProps: e.target.checked }))}
+                  style={{ accentColor: "#3B82F6", cursor: "pointer" }}
+                />
+              </label>
             </div>
           )}
 

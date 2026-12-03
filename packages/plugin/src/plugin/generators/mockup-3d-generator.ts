@@ -20,6 +20,7 @@ export interface MockupBackgroundConfig {
   gradientEnd?: string;
   gradientAngle?: number;
   scenePreset?: "dark-desk" | "warm-wood" | "studio-sweep" | "terrazzo";
+  showSceneProps?: boolean;
   imageDataUrl?: string | null;
 }
 
@@ -1729,6 +1730,76 @@ function applyBackgroundToFrame(frame: FrameNode, background?: MockupBackgroundC
       },
     ];
     sceneGroup.appendChild(horizonAO);
+
+    // 3. Subtle side-perimeter minimalist props (kept muted and tucked toward outer margins)
+    if (background.showSceneProps !== false) {
+      if (preset === "warm-wood") {
+        // Left minimalist ceramic planter + soft eucalyptus leaf accent
+        const pot = figma.createRectangle();
+        pot.resize(Math.round(fw * 0.085), Math.round(fh * 0.11));
+        pot.x = Math.round(fw * 0.055);
+        pot.y = horizonY - Math.round(fh * 0.085);
+        pot.cornerRadius = 10;
+        pot.fills = [{ type: "SOLID", color: hexToRgb("#D5CCC0") }];
+        pot.opacity = 0.72;
+        sceneGroup.appendChild(pot);
+
+        const sprig = figma.createEllipse();
+        sprig.resize(Math.round(fw * 0.1), Math.round(fh * 0.14));
+        sprig.x = Math.round(fw * 0.045);
+        sprig.y = horizonY - Math.round(fh * 0.19);
+        sprig.fills = [{ type: "SOLID", color: hexToRgb("#5B6E4B"), opacity: 0.48 }];
+        sprig.effects = [{ type: "LAYER_BLUR", blurType: "NORMAL", radius: 6, visible: true } as BlurEffect];
+        sceneGroup.appendChild(sprig);
+
+        // Right low ceramic espresso cup & saucer
+        const saucer = figma.createEllipse();
+        saucer.resize(Math.round(fw * 0.095), 16);
+        saucer.x = Math.round(fw * 0.85);
+        saucer.y = horizonY + Math.round(fh * 0.14);
+        saucer.fills = [{ type: "SOLID", color: hexToRgb("#E5DED3"), opacity: 0.85 }];
+        sceneGroup.appendChild(saucer);
+      } else if (preset === "dark-desk") {
+        // Left subtle charcoal linen notebook edge
+        const note = figma.createRectangle();
+        note.resize(Math.round(fw * 0.13), Math.round(fh * 0.14));
+        note.x = Math.round(fw * 0.04);
+        note.y = horizonY + Math.round(fh * 0.09);
+        note.cornerRadius = 6;
+        note.rotation = -8;
+        note.fills = [{ type: "SOLID", color: hexToRgb("#1E222A") }];
+        note.strokes = [{ type: "SOLID", color: hexToRgb("#CFC9BE"), opacity: 0.25 }];
+        note.strokeWeight = 1.5;
+        sceneGroup.appendChild(note);
+      } else if (preset === "studio-sweep") {
+        // Subtle architectural plaster arch plinth behind left edge
+        const arch = figma.createRectangle();
+        arch.resize(Math.round(fw * 0.09), Math.round(fh * 0.22));
+        arch.x = Math.round(fw * 0.055);
+        arch.y = horizonY - Math.round(fh * 0.19);
+        arch.topLeftRadius = 999;
+        arch.topRightRadius = 999;
+        arch.fills = [{ type: "SOLID", color: hexToRgb("#DDD3C5"), opacity: 0.65 }];
+        arch.effects = [{ type: "LAYER_BLUR", blurType: "NORMAL", radius: 3, visible: true } as BlurEffect];
+        sceneGroup.appendChild(arch);
+      } else if (preset === "terrazzo") {
+        // Subtle warm matte terracotta coaster + porcelain vessel silhouette
+        const coaster = figma.createEllipse();
+        coaster.resize(Math.round(fw * 0.095), 16);
+        coaster.x = Math.round(fw * 0.055);
+        coaster.y = horizonY + Math.round(fh * 0.13);
+        coaster.fills = [{ type: "SOLID", color: hexToRgb("#B67D59"), opacity: 0.72 }];
+        sceneGroup.appendChild(coaster);
+
+        const vessel = figma.createRectangle();
+        vessel.resize(Math.round(fw * 0.055), Math.round(fh * 0.12));
+        vessel.x = Math.round(fw * 0.88);
+        vessel.y = horizonY - Math.round(fh * 0.095);
+        vessel.cornerRadius = 18;
+        vessel.fills = [{ type: "SOLID", color: hexToRgb("#F0EAE0"), opacity: 0.78 }];
+        sceneGroup.appendChild(vessel);
+      }
+    }
 
     addStudioLightingOverlay(sceneGroup, preset === "dark-desk" ? 0.12 : 0.18);
     frame.insertChild(0, sceneGroup);
