@@ -106,7 +106,7 @@ function printAutoLayoutPlan(node: UINode, parentUiNode: UINode | null) {
     const computedStyle = node.style || {};
     const sizing = determineSizingBehavior(node, parentUiNode, computedStyle, node.children);
     const isAbsolute = node.style?.position === "absolute" || node.style?.position === "fixed";
-    
+
     let label = node.name || node.type;
     if (isNavbar) {
       console.log(`${label}:\nFIXED / TOP`);
@@ -177,7 +177,7 @@ export async function buildNodeTreeWithAutoLayout(
       if (alreadyFill || alreadyFixed || alreadyHeight) {
         // Already correctly sized — ensure HEIGHT auto-resize for text that has FILL width
         if (alreadyFill && textNode.textAutoResize !== "HEIGHT") {
-          try { textNode.textAutoResize = "HEIGHT"; } catch (_) {}
+          try { textNode.textAutoResize = "HEIGHT"; } catch (_) { }
         }
         return;
       }
@@ -288,7 +288,7 @@ function configureAutoLayoutRecursively(
       const jc = (uiNode.layout as any).justifyContent || "";
       if (jc === "center") primaryAlign = "CENTER";
       else if (jc === "flex-end" || jc === "end") primaryAlign = "MAX";
-      else if (jc === "space-between") primaryAlign = "SPACE_BETWEEN";
+      else if (jc === "space-between" || jc === "space-around" || jc === "space-evenly") primaryAlign = "SPACE_BETWEEN";
       frame.primaryAxisAlignItems = primaryAlign;
 
       // BASELINE is only valid on HORIZONTAL frames in Figma; skip it for VERTICAL
@@ -305,11 +305,19 @@ function configureAutoLayoutRecursively(
 
       if (uiNode.layout.wrap) {
         safeSetLayoutWrap(frame, true);
+        const cSpacing = Math.max(
+          0,
+          Number((uiNode.layout as any).counterAxisSpacing ?? (uiNode.layout as any).rowGap ?? uiNode.layout.itemSpacing ?? 0)
+        );
+        try { (frame as any).counterAxisSpacing = cSpacing; } catch (_) { }
       }
 
       // Check if child elements were horizontally centered in the browser (e.g. mx-auto container inside section)
       if (frame.layoutMode === "VERTICAL" && frame.width >= 1000 && counterAlign === "MIN") {
-        const hasCenteredChild = uiNode.children?.some((c: any) => {
+        const flowKids = (uiNode.children || []).filter(
+          (c: any) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed" && c?.name !== "Spacer"
+        );
+        const hasCenteredChild = flowKids.length > 0 && flowKids.every((c: any) => {
           if (c.bounds.width > 0 && c.bounds.width < uiNode.bounds.width - 40) {
             const expectedCenter = (uiNode.bounds.width - c.bounds.width) / 2;
             return Math.abs(expectedCenter - c.bounds.x) < 25;
@@ -331,7 +339,12 @@ function configureAutoLayoutRecursively(
 
       if (isCenteredInStyle) {
         if (frame.layoutMode === "HORIZONTAL") {
-          frame.primaryAxisAlignItems = "CENTER";
+          if (jc === "center") {
+            frame.primaryAxisAlignItems = "CENTER";
+          }
+          if (ai === "center" || (uiNode.layout as any)?.alignment === "CENTER") {
+            frame.counterAxisAlignItems = "CENTER";
+          }
         } else if (frame.layoutMode === "VERTICAL") {
           if (ai === "center" || (uiNode.layout as any)?.alignment === "CENTER") {
             frame.counterAxisAlignItems = "CENTER";
@@ -354,25 +367,40 @@ function configureAutoLayoutRecursively(
       });
       const classification = classifyElement(uiNode, parentUiNode);
       const isAbsoluteOrDecorative = classification === "ABSOLUTE_CHILD" || classification === "DECORATIVE";
-      const isFullWidth = uiNode.bounds?.width >= 1200; // Only force on full-width website sections
+      const isWebsiteContainer = (uiNode.layout as any)?.isWebsiteNode === true;
+      const isFullWidth = isWebsiteContainer ? children.length > 0 : uiNode.bounds?.width >= 1200;
 
-      if (hasFlowChildren && !isAbsoluteOrDecorative && parentIsAL && isFullWidth) {
+      if (hasFlowChildren && !isAbsoluteOrDecorative && (parentIsAL || isWebsiteContainer) && isFullWidth) {
+        let inferredMode: "VERTICAL" | "HORIZONTAL" = "VERTICAL";
+        if (isWebsiteContainer && children.length >= 2) {
+          const flowC = children.filter((ch: any) => !("layoutPositioning" in ch && ch.layoutPositioning === "ABSOLUTE"));
+          if (flowC.length >= 2) {
+            const c0 = flowC[0]!;
+            const c1 = flowC[1]!;
+            if (Math.abs(c1.x - c0.x) > Math.abs(c1.y - c0.y) && c1.x >= c0.x + c0.width - 6) {
+              inferredMode = "HORIZONTAL";
+            }
+          }
+        }
         if ("children" in frame && frame.children.length > 1) {
-          const sorted = [...frame.children].sort((a, b) => a.y - b.y);
+          const sorted = [...frame.children].sort((a, b) => inferredMode === "HORIZONTAL" ? a.x - b.x : a.y - b.y);
           for (const c of sorted) {
             frame.appendChild(c);
           }
         }
-        frame.layoutMode = "VERTICAL";
-        frame.itemSpacing = 0; // Website sections have no extra spacing — margins come from the DOM
-        frame.paddingTop = 0;
-        frame.paddingRight = 0;
-        frame.paddingBottom = 0;
-        frame.paddingLeft = 0;
+        frame.layoutMode = inferredMode;
+        frame.itemSpacing = Math.max(0, uiNode.layout?.itemSpacing || 0);
+        frame.paddingTop = Math.max(0, uiNode.layout?.paddingTop || 0);
+        frame.paddingRight = Math.max(0, uiNode.layout?.paddingRight || 0);
+        frame.paddingBottom = Math.max(0, uiNode.layout?.paddingBottom || 0);
+        frame.paddingLeft = Math.max(0, uiNode.layout?.paddingLeft || 0);
 
         // Check if child elements were horizontally centered in the browser (e.g. mx-auto container inside section)
         if (frame.width >= 1000) {
-          const hasCenteredChild = uiNode.children?.some((c: any) => {
+          const flowKids = (uiNode.children || []).filter(
+            (c: any) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed" && c?.name !== "Spacer"
+          );
+          const hasCenteredChild = flowKids.length > 0 && flowKids.every((c: any) => {
             if (c.bounds.width > 0 && c.bounds.width < uiNode.bounds.width - 40) {
               const expectedCenter = (uiNode.bounds.width - c.bounds.width) / 2;
               return Math.abs(expectedCenter - c.bounds.x) < 25;
@@ -402,7 +430,7 @@ function configureAutoLayoutRecursively(
         frame.paddingLeft = Math.max(0, uiNode.layout?.paddingLeft || 0);
         try {
           frame.overflowDirection = "VERTICAL";
-        } catch (_) {}
+        } catch (_) { }
 
         let fixedCount = 0;
         const children = frame.children;
@@ -427,7 +455,7 @@ function configureAutoLayoutRecursively(
         if (fixedCount > 0) {
           try {
             frame.numberOfFixedChildren = fixedCount;
-          } catch (_) {}
+          } catch (_) { }
         }
       } catch (err) {
         console.warn(`[AutoLayout] Failed to configure root frame layout:`, err);
@@ -480,13 +508,13 @@ function configureAutoLayoutRecursively(
           if (sizing.horizontal === "FILL") {
             const filled = applyHorizontalFillSafely(textNode, parentFigma);
             if (!filled && uiNode.bounds.width > 0) {
-              try { textNode.resize(Math.max(1, uiNode.bounds.width), textNode.height); } catch (_) {}
+              try { textNode.resize(Math.max(1, uiNode.bounds.width), textNode.height); } catch (_) { }
             }
             textNode.textAutoResize = "HEIGHT";
             safeSetHugVertical(textNode);
           } else if (sizing.horizontal === "FIXED") {
             safeSetFixedHorizontal(textNode);
-            try { textNode.resize(Math.max(1, uiNode.bounds.width), textNode.height); } catch (_) {}
+            try { textNode.resize(Math.max(1, uiNode.bounds.width), textNode.height); } catch (_) { }
             textNode.textAutoResize = "HEIGHT";
             safeSetHugVertical(textNode);
           } else {
@@ -536,15 +564,15 @@ reason: ${isAbsolute ? "absolute positioning overlay" : sizing.reason}`);
     const sortedUiChildren = context.isAutoLayoutBuild
       ? [...(uiNode.children || [])]
       : [...(uiNode.children || [])].sort((a, b) => {
-          const az = (a.style as any)?.zIndex || 0;
-          const bz = (b.style as any)?.zIndex || 0;
-          return az - bz;
-        });
+        const az = (a.style as any)?.zIndex || 0;
+        const bz = (b.style as any)?.zIndex || 0;
+        return az - bz;
+      });
 
     for (let i = 0; i < figmaChildren.length; i++) {
       const figmaChild = figmaChildren[i];
       let uiChild = context.uiNodeMap?.get(figmaChild.id);
-      
+
       // Fallback to index-based lookup if not in map
       if (!uiChild && uiNode.children) {
         uiChild = sortedUiChildren[i];
@@ -740,7 +768,7 @@ export async function buildNodeTree(
   }
 
   const isParentAutoLayout = parent && (parent.type === "FRAME" || parent.type === "COMPONENT") && (parent as any).layoutMode !== "NONE";
-  
+
   if (isParentAutoLayout) {
     if (node.style?.position === "absolute" && "layoutPositioning" in figmaNode) {
       (figmaNode as any).layoutPositioning = "ABSOLUTE";
@@ -815,7 +843,7 @@ export async function buildNodeTree(
 
     const targetSections = ["HEADER", "hero", "hero-visual", "dashboard-preview", "trusted", "features", "stats", "CTA", "footer"];
     const matchesSection = targetSections.some(sec => node.name?.toLowerCase().includes(sec.toLowerCase()) || node.type?.toLowerCase().includes(sec.toLowerCase()));
-    
+
     if (matchesSection) {
       console.log(`[GEOMETRY TRACE]
 element: ${node.name || node.type}
@@ -826,12 +854,12 @@ parentFigma: x=${pFx} y=${pFy}
 finalFigma: x=${fx} y=${fy} w=${fw} h=${fh}
 transform: none`);
     }
-    
+
     // DIAGNOSTIC INSTRUMENTATION: Stage 3 (buildNodeTree) & Stage 4 (Figma Node Applied)
     const nodeFills = "fills" in figmaNode && Array.isArray(figmaNode.fills) ? figmaNode.fills : [];
     const nodeStrokes = "strokes" in figmaNode && Array.isArray(figmaNode.strokes) ? figmaNode.strokes : [];
     const nodeEffects = "effects" in figmaNode && Array.isArray(figmaNode.effects) ? figmaNode.effects : [];
-    
+
     console.log(`[DIAGNOSTIC BUILDER TRACE - Node: "${node.name || node.type}"]
 - Category 1 (Solid background):
   DesignAnalysis fills: ${JSON.stringify(node.style?.fills?.filter((f: any) => f.type === "SOLID") || [])}
@@ -871,16 +899,19 @@ async function buildFrame(
 ): Promise<FrameNode> {
   const frame = figma.createFrame();
 
-  // Set dimensions first — always use the exact computed browser dimensions
+  // Set dimensions first — always use the exact computed browser dimensions (safely clamped for Figma)
   frame.resize(
-    Math.max(1, node.bounds.width),
-    Math.max(1, node.bounds.height)
+    Math.min(32000, Math.max(1, node.bounds.width)),
+    Math.min(32000, Math.max(1, node.bounds.height))
   );
 
   // Apply fills
   frame.fills = buildFills(node.style.fills);
 
-  if ((node as any).imageUrl) {
+  if (node.imageRef && context.imageAssets.has(node.imageRef)) {
+    const imageData = context.imageAssets.get(node.imageRef)!;
+    await insertImage(frame, imageData, context.debugMode);
+  } else if ((node as any).imageUrl) {
     await insertImageFromUrl(frame, (node as any).imageUrl, context.debugMode);
   }
 
@@ -941,13 +972,13 @@ left: ${leftW}px ${firstStroke.color || ""}`);
     frame.counterAxisSizingMode = "FIXED";
 
     // Padding
-    frame.paddingTop = node.layout.paddingTop;
-    frame.paddingRight = node.layout.paddingRight;
-    frame.paddingBottom = node.layout.paddingBottom;
-    frame.paddingLeft = node.layout.paddingLeft;
+    frame.paddingTop = Math.max(0, Number(node.layout.paddingTop) || 0);
+    frame.paddingRight = Math.max(0, Number(node.layout.paddingRight) || 0);
+    frame.paddingBottom = Math.max(0, Number(node.layout.paddingBottom) || 0);
+    frame.paddingLeft = Math.max(0, Number(node.layout.paddingLeft) || 0);
 
     // Item spacing
-    frame.itemSpacing = node.layout.itemSpacing;
+    frame.itemSpacing = Math.max(0, Number(node.layout.itemSpacing) || 0);
 
     // Primary axis alignment
     let primaryAlign: "MIN" | "CENTER" | "MAX" | "SPACE_BETWEEN" = "MIN";
@@ -979,10 +1010,10 @@ left: ${leftW}px ${firstStroke.color || ""}`);
     const sortedChildren = (context as any).isAutoLayoutBuild
       ? [...node.children]
       : [...node.children].sort((a, b) => {
-          const az = (a.style as any)?.zIndex || 0;
-          const bz = (b.style as any)?.zIndex || 0;
-          return az - bz;
-        });
+        const az = (a.style as any)?.zIndex || 0;
+        const bz = (b.style as any)?.zIndex || 0;
+        return az - bz;
+      });
 
     for (const child of sortedChildren) {
       const childNode = await buildNodeTree(child, frame, {
@@ -1101,10 +1132,10 @@ async function buildImageFrame(
     const sortedChildren = (context as any).isAutoLayoutBuild
       ? [...node.children]
       : [...node.children].sort((a, b) => {
-          const az = (a.style as any)?.zIndex || 0;
-          const bz = (b.style as any)?.zIndex || 0;
-          return az - bz;
-        });
+        const az = (a.style as any)?.zIndex || 0;
+        const bz = (b.style as any)?.zIndex || 0;
+        return az - bz;
+      });
 
     for (const child of sortedChildren) {
       await buildNodeTree(child, frame, {
@@ -1202,7 +1233,7 @@ function buildFills(fills: any[]): Paint[] {
         f.type === "GRADIENT_DIAMOND"
       ) {
         const type = f.type as "GRADIENT_LINEAR" | "GRADIENT_RADIAL" | "GRADIENT_ANGULAR" | "GRADIENT_DIAMOND";
-        
+
         // Validate stops
         if (!f.gradientStops || !Array.isArray(f.gradientStops) || f.gradientStops.length === 0) {
           console.warn("[Paint Converter] Invalid or empty gradient stops. Falling back to solid.");

@@ -101,7 +101,7 @@ export function useWebsiteConversion() {
 
         const apiUrl = `${settings.backendUrl}/api/website-to-figma`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 60_000); // 60s total client timeout
+        const timeoutId = setTimeout(() => controller.abort(), 95_000); // 95s total client timeout
 
         let response: Response;
         try {
@@ -231,94 +231,126 @@ export function useWebsiteConversion() {
 
 // ─── Asset Resolution with Concurrency Pool & SVG Inlining ───────────────────
 
+function utf8ToBase64(str: string): string {
+  try {
+    return btoa(unescape(encodeURIComponent(str)));
+  } catch (_) {
+    return btoa(str.replace(/[^\x00-\x7F]/g, ""));
+  }
+}
+
 async function resolveWebsiteAssets(assets: any[], backendUrl: string): Promise<void> {
   if (!assets || assets.length === 0) return;
 
+  // Deduplicate network fetches by normalized src URL while propagating resolved data to all clones
+  const bySrc = new Map<string, any[]>();
+  for (const a of assets) {
+    if (!a || a.base64) continue;
+    const rawSrc = a.src;
+    if (!rawSrc || typeof rawSrc !== "string") continue;
+    const key = rawSrc.startsWith("//") ? `https:${rawSrc}` : rawSrc;
+    const list = bySrc.get(key) || [];
+    list.push(a);
+    bySrc.set(key, list);
+  }
+
+  const uniqueKeys = Array.from(bySrc.keys());
+  if (uniqueKeys.length === 0) return;
+
   const CONCURRENCY = 6;
-  const queue = [...assets];
+  const queue = [...uniqueKeys];
+
+  async function resolveOne(src: string): Promise<{ base64?: string; isSvg?: boolean; svgText?: string }> {
+    const out: { base64?: string; isSvg?: boolean; svgText?: string } = {};
+
+    if (src.startsWith("data:image/svg+xml")) {
+      const comma = src.indexOf(",");
+      if (comma !== -1) {
+        const raw = src.slice(comma + 1);
+        if (src.includes(";base64,")) {
+          out.base64 = raw;
+          try { out.svgText = atob(raw); } catch (_) {}
+        } else {
+          let decoded = raw;
+          try { decoded = decodeURIComponent(raw); } catch (_) {}
+          out.svgText = decoded;
+          out.base64 = utf8ToBase64(decoded);
+        }
+        out.isSvg = true;
+      }
+      return out;
+    }
+
+    if (src.startsWith("data:image/")) {
+      const comma = src.indexOf(",");
+      if (comma !== -1) out.base64 = src.slice(comma + 1);
+      return out;
+    }
+
+    if (src.startsWith("http://") || src.startsWith("https://")) {
+      const isSvgUrl = src.toLowerCase().includes(".svg");
+
+      // Attempt 1: Backend proxy (bypasses browser CORS inside Figma iframe)
+      if (backendUrl) {
+        try {
+          const proxyRes = await fetch(`${backendUrl}/api/assets/fetch-url`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: src }),
+          });
+          if (proxyRes.ok) {
+            const data = await proxyRes.json();
+            if (data.base64) {
+              out.base64 = data.base64;
+              if (isSvgUrl || (data.mimeType && data.mimeType.includes("svg"))) {
+                out.isSvg = true;
+                try { out.svgText = atob(data.base64); } catch (_) {}
+              }
+              return out;
+            }
+          }
+        } catch (_) { /* Fall through to direct fetch */ }
+      }
+
+      // Attempt 2: Direct browser fetch fallback
+      try {
+        const res = await fetch(src);
+        if (res.ok) {
+          const blob = await res.blob();
+          const base64 = await blobToBase64(blob);
+          if (base64) {
+            out.base64 = base64;
+            if (isSvgUrl || blob.type.includes("svg")) {
+              out.isSvg = true;
+              try { out.svgText = atob(base64); } catch (_) {}
+            }
+            return out;
+          }
+        }
+      } catch (_) { /* CORS blocked */ }
+    }
+    return out;
+  }
 
   async function worker() {
     while (queue.length > 0) {
-      const asset = queue.shift();
-      if (!asset) break;
-      if (asset.base64) continue;
-      const src = asset.src;
-      if (!src || typeof src !== "string") continue;
-
+      const key = queue.shift();
+      if (!key) break;
       try {
-        if (src.startsWith("data:image/svg+xml")) {
-          const comma = src.indexOf(",");
-          if (comma !== -1) {
-            const raw = src.slice(comma + 1);
-            asset.base64 = src.includes(";base64,") ? raw : btoa(decodeURIComponent(raw));
-            asset.isSvg = true;
-            try {
-              asset.svgText = src.includes(";base64,") ? atob(raw) : decodeURIComponent(raw);
-            } catch (_) {}
-          }
-          continue;
-        }
-
-        if (src.startsWith("data:image/")) {
-          const comma = src.indexOf(",");
-          if (comma !== -1) asset.base64 = src.slice(comma + 1);
-          continue;
-        }
-
-        if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("//")) {
-          const fullUrl = src.startsWith("//") ? `https:${src}` : src;
-          const isSvgUrl = fullUrl.toLowerCase().includes(".svg");
-
-          // Attempt 1: Backend proxy (bypasses browser CORS inside Figma iframe)
-          if (backendUrl) {
-            try {
-              const proxyRes = await fetch(`${backendUrl}/api/assets/fetch-url`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url: fullUrl }),
-              });
-              if (proxyRes.ok) {
-                const data = await proxyRes.json();
-                if (data.base64) {
-                  asset.base64 = data.base64;
-                  if (isSvgUrl || (data.mimeType && data.mimeType.includes("svg"))) {
-                    asset.isSvg = true;
-                    try {
-                      asset.svgText = atob(data.base64);
-                    } catch (_) {}
-                  }
-                  continue;
-                }
-              }
-            } catch (_) { /* Fall through to direct fetch */ }
-          }
-
-          // Attempt 2: Direct browser fetch fallback
-          try {
-            const res = await fetch(fullUrl);
-            if (res.ok) {
-              const blob = await res.blob();
-              const base64 = await blobToBase64(blob);
-              if (base64) {
-                asset.base64 = base64;
-                if (isSvgUrl || blob.type.includes("svg")) {
-                  asset.isSvg = true;
-                  try {
-                    asset.svgText = atob(base64);
-                  } catch (_) {}
-                }
-                continue;
-              }
-            }
-          } catch (_) { /* CORS blocked */ }
+        const resolved = await resolveOne(key);
+        const targets = bySrc.get(key) || [];
+        for (const t of targets) {
+          if (resolved.base64) t.base64 = resolved.base64;
+          if (resolved.isSvg) t.isSvg = true;
+          if (resolved.svgText && resolved.svgText.length <= 45000) t.svgText = resolved.svgText;
         }
       } catch (err) {
-        console.warn(`[WebsiteToFigma] Failed to resolve asset ${asset.id}:`, err);
+        console.warn(`[WebsiteToFigma] Failed to resolve asset ${key}:`, err);
       }
     }
   }
 
-  const workers = Array.from({ length: Math.min(CONCURRENCY, assets.length) }, () => worker());
+  const workers = Array.from({ length: Math.min(CONCURRENCY, uniqueKeys.length) }, () => worker());
   await Promise.all(workers);
 }
 

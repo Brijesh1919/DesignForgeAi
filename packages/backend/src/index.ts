@@ -53,14 +53,14 @@ app.use(morgan(config.NODE_ENV === "production" ? "combined" : "dev"));
 
 app.use(
   express.json({
-    limit: `${config.MAX_IMAGE_SIZE_MB + 2}mb`,
+    limit: "50mb",
   })
 );
 
 app.use(
   express.urlencoded({
     extended: true,
-    limit: `${config.MAX_IMAGE_SIZE_MB + 2}mb`,
+    limit: "50mb",
   })
 );
 

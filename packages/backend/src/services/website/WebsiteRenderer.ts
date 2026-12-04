@@ -25,129 +25,178 @@ export async function renderAndExtractWebsite(
   url: string,
   options: WebsiteRenderOptions
 ): Promise<WebsiteExtractionResult> {
-  const timeoutMs       = options.timeoutMs       ?? 30_000;
-  const stabilizationMs = options.stabilizationMs ?? 800;
+  const timeoutMs = options.timeoutMs ?? 40_000;
+  const stabilizationMs = options.stabilizationMs ?? 700;
 
   console.log(`[WebsiteToFigma] URL: ${url}`);
   console.log(`[WebsiteToFigma] Viewport: ${options.viewport.width}x${options.viewport.height}`);
 
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-  });
+  const runWithBrowser = async (disableHttp2: boolean): Promise<WebsiteExtractionResult> => {
+    const launchArgs = [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-blink-features=AutomationControlled",
+    ];
+    if (disableHttp2) {
+      launchArgs.push("--disable-http2");
+    }
+
+    const browser = await chromium.launch({
+      headless: true,
+      args: launchArgs,
+    });
+
+    try {
+      const context = await browser.newContext({
+        viewport: { width: options.viewport.width, height: options.viewport.height },
+        deviceScaleFactor: 1,
+        locale: "en-US",
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        extraHTTPHeaders: {
+          "Accept-Language": "en-US,en;q=0.9",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        },
+        ignoreHTTPSErrors: true,
+      });
+
+      const page = await context.newPage();
+      await page.addInitScript(`
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+        if (!window.chrome) { window.chrome = { runtime: {} }; }
+      `);
+      page.setDefaultTimeout(timeoutMs);
+
+      console.log(`[WebsiteToFigma] Opening website${disableHttp2 ? " (HTTP/1.1 fallback)" : ""}...`);
+      await page.goto(url, {
+        waitUntil: "domcontentloaded",
+        timeout: Math.min(timeoutMs, 22_000),
+      });
+
+      // Best-effort wait for window 'load' (capped at 5s)
+      try {
+        await page.waitForLoadState("load", { timeout: 5_000 });
+      } catch (_) {
+        console.log(`[WebsiteToFigma] Window load state wait timed out (continuing)...`);
+      }
+
+      // Wait briefly for SPA hydration if body is initially empty
+      try {
+        await page.waitForFunction(
+          `() => document.body && (document.body.innerText.trim().length > 15 || document.images.length > 0 || document.querySelectorAll('svg,section,main,header').length > 1)`,
+          { timeout: 3_500 }
+        );
+      } catch (_) {}
+
+      // Best-effort wait for network idle (capped at 2s)
+      try {
+        await page.waitForLoadState("networkidle", { timeout: 2_000 });
+      } catch (_) {}
+
+      console.log(`[WebsiteToFigma] Rendering page - waiting for fonts...`);
+      await page.evaluate(
+        `Promise.race([
+          document.fonts ? document.fonts.ready : Promise.resolve(),
+          new Promise(r => setTimeout(r, 3500))
+        ])`
+      ).catch(() => {});
+
+      // Trigger lazy-loaded images & IntersectionObservers across viewport
+      console.log(`[WebsiteToFigma] Scrolling page to trigger lazy-loaded images...`);
+      await page.evaluate(`(async () => {
+        await new Promise((resolve) => {
+          let totalHeight = 0;
+          const distance = 600;
+          const timer = setInterval(() => {
+            const scrollHeight = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+            window.scrollBy(0, distance);
+            totalHeight += distance;
+            if (totalHeight >= scrollHeight || totalHeight > 16000) {
+              clearInterval(timer);
+              window.scrollTo(0, 0);
+              setTimeout(resolve, 250);
+            }
+          }, 35);
+        });
+      })()`).catch(() => {});
+
+      // Wait for visible images with a 3s cap
+      console.log(`[WebsiteToFigma] Waiting for images...`);
+      await page.evaluate(
+        `Promise.race([
+          Promise.all(Array.from(document.images).slice(0, 120).map(img =>
+            img.complete
+              ? Promise.resolve()
+              : new Promise(resolve => {
+                  img.addEventListener('load', resolve, { once: true });
+                  img.addEventListener('error', resolve, { once: true });
+                  setTimeout(resolve, 2500);
+                })
+          )),
+          new Promise(r => setTimeout(r, 3200))
+        ])`
+      ).catch(() => {});
+
+      await page.evaluate(`window.scrollTo(0, 0)`).catch(() => {});
+      await page.waitForTimeout(stabilizationMs);
+
+      const evaluateSafe = async <T,>(script: string): Promise<T> => {
+        try {
+          return await page.evaluate(script) as T;
+        } catch (err: any) {
+          if (String(err?.message || err).includes("Execution context was destroyed")) {
+            await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => {});
+            await page.waitForTimeout(600);
+            return await page.evaluate(script) as T;
+          }
+          throw err;
+        }
+      };
+
+      const pageDimensions = await evaluateSafe<{ width: number; height: number }>(
+        `({ width: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0, window.innerWidth), height: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0) })`
+      );
+
+      console.log(`[WebsiteToFigma] Page dimensions: ${pageDimensions.width}x${pageDimensions.height}`);
+      console.log(`[WebsiteToFigma] Extracting styles...`);
+
+      const extractionScript = getWebsiteExtractionScript();
+      const rawResult = await evaluateSafe<any>(extractionScript);
+
+      if (rawResult?.error) {
+        throw new Error(`In-page extraction failed: ${rawResult.error}`);
+      }
+      if (!rawResult || !rawResult.rootNode) {
+        throw new Error("Website rendered an empty body or blocked automated page extraction.");
+      }
+
+      const result = rawResult as WebsiteExtractionResult;
+      result.pageWidth = pageDimensions.width;
+      result.pageHeight = pageDimensions.height;
+
+      console.log(`[WebsiteToFigma] DOM elements extracted`);
+      console.log(`[WebsiteToFigma] Fonts: ${result.fonts?.length ?? 0}`);
+      console.log(`[WebsiteToFigma] Images: ${result.assets?.length ?? 0}`);
+
+      return result;
+    } finally {
+      await browser.close();
+    }
+  };
 
   try {
-    const context = await browser.newContext({
-      viewport: { width: options.viewport.width, height: options.viewport.height },
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      ignoreHTTPSErrors: true,
-    });
-
-    const page = await context.newPage();
-    page.setDefaultTimeout(timeoutMs);
-
-    console.log(`[WebsiteToFigma] Opening website...`);
-    // Navigate with 'domcontentloaded' so background network traffic doesn't block
-    await page.goto(url, {
-      waitUntil: "domcontentloaded",
-      timeout: Math.min(timeoutMs, 25_000),
-    });
-
-    // Best-effort wait for window 'load' (capped at 6s)
-    try {
-      await page.waitForLoadState("load", { timeout: 6_000 });
-    } catch (_) {
-      console.log(`[WebsiteToFigma] Window load state wait timed out (continuing)...`);
+    return await runWithBrowser(false);
+  } catch (err: any) {
+    const msg = String(err?.message || err);
+    if (
+      msg.includes("ERR_HTTP2_PROTOCOL_ERROR") ||
+      msg.includes("ERR_CONNECTION_RESET") ||
+      msg.includes("ERR_SSL")
+    ) {
+      console.warn(`[WebsiteToFigma] Retrying with HTTP/1.1 fallback after protocol error: ${msg}`);
+      return await runWithBrowser(true);
     }
-
-    // Best-effort wait for network idle (capped at 3s)
-    try {
-      await page.waitForLoadState("networkidle", { timeout: 3_000 });
-    } catch (_) {
-      // Non-fatal if long-polling or analytics keep network active
-    }
-
-    console.log(`[WebsiteToFigma] Rendering page - waiting for fonts...`);
-    // Wait for fonts to be ready with a 4s cap
-    await page.evaluate(
-      `Promise.race([
-        document.fonts ? document.fonts.ready : Promise.resolve(),
-        new Promise(r => setTimeout(r, 4000))
-      ])`
-    ).catch(() => {});
-
-    // Trigger lazy-loaded images & IntersectionObservers by scrolling down the entire page
-    console.log(`[WebsiteToFigma] Scrolling page to trigger lazy-loaded images...`);
-    await page.evaluate(`(async () => {
-      await new Promise((resolve) => {
-        let totalHeight = 0;
-        const distance = 450;
-        const timer = setInterval(() => {
-          const scrollHeight = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-          window.scrollBy(0, distance);
-          totalHeight += distance;
-          if (totalHeight >= scrollHeight || totalHeight > 25000) {
-            clearInterval(timer);
-            window.scrollTo(0, 0);
-            setTimeout(resolve, 200);
-          }
-        }, 40);
-      });
-    })()`).catch(() => {});
-
-    // Wait for images with a 4s cap so broken/lazy images don't hang
-    console.log(`[WebsiteToFigma] Waiting for images...`);
-    await page.evaluate(
-      `Promise.race([
-        Promise.all(Array.from(document.images).map(img =>
-          img.complete
-            ? Promise.resolve()
-            : new Promise(resolve => {
-                img.addEventListener('load', resolve, { once: true });
-                img.addEventListener('error', resolve, { once: true });
-                setTimeout(resolve, 3000);
-              })
-        )),
-        new Promise(r => setTimeout(r, 4000))
-      ])`
-    ).catch(() => {});
-
-    // Ensure scroll position is firmly at top before measuring coordinates
-    await page.evaluate(`window.scrollTo(0, 0)`).catch(() => {});
-
-    // Short stabilization delay to allow JS-driven layout to settle
-    console.log(`[WebsiteToFigma] Analyzing layout...`);
-    await page.waitForTimeout(stabilizationMs);
-
-    // Get actual page dimensions (string form to avoid TS DOM type errors)
-    const pageDimensions = await page.evaluate<{ width: number; height: number }>(
-      `({ width: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0, window.innerWidth), height: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0) })`
-    );
-
-    console.log(`[WebsiteToFigma] Page dimensions: ${pageDimensions.width}x${pageDimensions.height}`);
-    console.log(`[WebsiteToFigma] Extracting styles...`);
-
-    // Run the in-page extraction
-    const extractionScript = getWebsiteExtractionScript();
-    const rawResult = await page.evaluate(extractionScript) as any;
-
-    if (rawResult?.error) {
-      throw new Error(`In-page extraction failed: ${rawResult.error}`);
-    }
-
-    const result = rawResult as WebsiteExtractionResult;
-
-    // Override page dimensions with the more accurate values from the outer evaluate
-    result.pageWidth  = pageDimensions.width;
-    result.pageHeight = pageDimensions.height;
-
-    console.log(`[WebsiteToFigma] DOM elements extracted`);
-    console.log(`[WebsiteToFigma] Fonts: ${result.fonts?.length ?? 0}`);
-    console.log(`[WebsiteToFigma] Images: ${result.assets?.length ?? 0}`);
-
-    return result;
-  } finally {
-    await browser.close();
+    throw err;
   }
 }

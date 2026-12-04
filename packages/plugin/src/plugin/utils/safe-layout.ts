@@ -398,6 +398,120 @@ export function determineSizingBehavior(
   const isSmallContainer =
     sourceWidth > 0 && sourceHeight > 0 && (sourceWidth <= 64 || (sourceWidth <= 120 && sourceHeight <= 120));
 
+  // ─── Dedicated high-fidelity sizing path for live Website URL nodes ───
+  // Leaves HTML/CSS, Photo, and Auto Layout OFF pipelines completely untouched.
+  if (element?.layout?.isWebsiteNode === true) {
+    const dir = element.layout.direction || "NONE";
+    if (element.name === "Spacer") {
+      if (parentLayoutMode === "HORIZONTAL") {
+        return {
+          horizontal: (element.childLayout?.layoutGrow || 0) > 0 ? "FILL" : "FIXED",
+          vertical: "FIXED",
+          reason: "Website horizontal spacer node",
+        };
+      }
+      return {
+        horizontal: parentLayoutMode === "VERTICAL" ? "FILL" : "FIXED",
+        vertical: parentLayoutMode === "VERTICAL" ? "FIXED" : "FILL",
+        reason: "Website vertical spacing spacer node",
+      };
+    }
+    if (classification === "ABSOLUTE_CHILD") {
+      return { horizontal: "FIXED", vertical: "FIXED", reason: "Website absolute element" };
+    }
+    if (isVectorOrChart) {
+      const stretchFill =
+        parentIsAutoLayout &&
+        parentLayoutMode === "VERTICAL" &&
+        (element.childLayout?.layoutAlign === "STRETCH" || widthRatio >= 0.9) &&
+        cssWidth === "100%";
+      return {
+        horizontal: stretchFill ? "FILL" : "FIXED",
+        vertical: "FIXED",
+        reason: "Website SVG/image preserves exact geometry",
+      };
+    }
+    if (classification === "TEXT") {
+      const fs = Number(element.text?.fontSize) || 14;
+      const lh = Number(element.text?.lineHeight) || fs * 1.25;
+      const tAlign = String(element.text?.textAlign || "LEFT").toUpperCase();
+      const isMulti = sourceHeight > lh * 1.4 || String(element.text?.content || "").includes("\n");
+      let hMode: "FILL" | "HUG" | "FIXED" = "HUG";
+      if (!parentIsAutoLayout) {
+        hMode = "FIXED";
+      } else if (parentLayoutMode === "VERTICAL") {
+        if (element.childLayout?.layoutAlign === "STRETCH" || widthRatio >= 0.78) {
+          hMode = isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED" ? "FILL" : "HUG";
+        } else if (isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED") {
+          hMode = sourceWidth > 20 ? "FIXED" : "HUG";
+        }
+      } else if (parentLayoutMode === "HORIZONTAL") {
+        if ((element.childLayout?.layoutGrow || 0) > 0 && !parent?.layout?.wrap) {
+          hMode = "FILL";
+        } else if (isMulti && sourceWidth > 60) {
+          hMode = "FIXED";
+        }
+      }
+      return { horizontal: hMode, vertical: "HUG", reason: "Website text node" };
+    }
+
+    // Website containers & UI controls
+    let hMode: "FILL" | "HUG" | "FIXED" = "FIXED";
+    if (!parentIsAutoLayout) {
+      hMode = "FIXED";
+    } else if (element.layout?.wrap === true) {
+      hMode = "FIXED";
+    } else if (parent?.layout?.wrap === true && parentLayoutMode === "HORIZONTAL") {
+      hMode = sourceWidth > 0 ? "FIXED" : "HUG";
+    } else if (parentLayoutMode === "VERTICAL") {
+      if (element.childLayout?.layoutAlign === "STRETCH") {
+        hMode = "FILL";
+      } else if (dir === "HORIZONTAL" && element.layout?.primaryAxisSizing === "FIXED") {
+        hMode = "FIXED";
+      } else if (dir === "VERTICAL" && element.layout?.counterAxisSizing === "FIXED") {
+        hMode = "FIXED";
+      } else if (dir === "NONE") {
+        hMode = "FIXED";
+      } else {
+        hMode = "HUG";
+      }
+    } else if (parentLayoutMode === "HORIZONTAL") {
+      if ((element.childLayout?.layoutGrow || 0) > 0) {
+        hMode = "FILL";
+      } else if (dir === "VERTICAL" && element.layout?.counterAxisSizing === "FIXED") {
+        hMode = "FIXED";
+      } else if (dir === "HORIZONTAL" && element.layout?.primaryAxisSizing === "FIXED") {
+        hMode = "FIXED";
+      } else if (dir === "NONE") {
+        hMode = "FIXED";
+      } else {
+        hMode = "HUG";
+      }
+    }
+
+    let vMode: "FILL" | "HUG" | "FIXED" = "HUG";
+    if (sourceHeight <= 4 || dir === "NONE") {
+      vMode = "FIXED";
+    } else if (element.layout?.wrap === true) {
+      vMode = "HUG";
+    } else if (
+      parentIsAutoLayout &&
+      parentLayoutMode === "HORIZONTAL" &&
+      !parent?.layout?.wrap &&
+      (element.childLayout?.layoutAlign === "STRETCH" || element.style?.alignSelf === "stretch")
+    ) {
+      vMode = "FILL";
+    } else if (dir === "VERTICAL" && (element.layout?.primaryAxisSizing === "FIXED" || element.layout?.hasExplicitVerticalHeight)) {
+      vMode = "FIXED";
+    } else if (dir === "HORIZONTAL" && element.layout?.counterAxisSizing === "FIXED") {
+      vMode = "FIXED";
+    } else if ((roleLower === "section" || roleLower === "header" || nameLower.includes("hero")) && sourceHeight >= 60) {
+      vMode = "FIXED";
+    }
+
+    return { horizontal: hMode, vertical: vMode, reason: "Website CSS-faithful sizing" };
+  }
+
   let horizontal: "FILL" | "HUG" | "FIXED" = "FIXED";
   let vertical: "FILL" | "HUG" | "FIXED" = "HUG";
   let reason = "";

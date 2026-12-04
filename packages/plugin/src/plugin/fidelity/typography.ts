@@ -46,6 +46,9 @@ export async function applyTypographyFidelity(
     }
   } catch (err) {
     resolvedFont = { family: "Inter", style: "Regular" };
+    try {
+      await figma.loadFontAsync(resolvedFont);
+    } catch (_) {}
     fontFallbackLogged = true;
   }
 
