@@ -109,7 +109,7 @@ export const ResponsiveView: React.FC = () => {
   const [activeCategory, setActiveCategory] = useState<"mobile" | "tablet" | "desktop" | "custom">("mobile");
   const [selectedPresetId, setSelectedPresetId] = useState<string>("mobile-412");
   const [conversionMode, setConversionMode] = useState<"smart" | "direct">("smart");
-  const [customWidth, setCustomWidth] = useState<number>(412);
+  const [customWidth, setCustomWidth] = useState<string>("412");
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [scaleTypography, setScaleTypography] = useState<boolean>(true);
   const [reflowGrids, setReflowGrids] = useState<boolean>(true);
@@ -165,11 +165,15 @@ export const ResponsiveView: React.FC = () => {
     return () => window.removeEventListener("message", handleMessage);
   }, []);
 
+  const parsedCustomWidth = Math.max(300, Math.min(2560, parseInt(customWidth, 10) || 412));
   const currentPreset = DEVICE_PRESETS.find((p) => p.id === selectedPresetId);
-  const targetWidth = activeCategory === "custom" ? customWidth : currentPreset?.width || 412;
+  const targetWidth = activeCategory === "custom" ? parsedCustomWidth : currentPreset?.width || 412;
 
   const handleConvert = () => {
     if (!selectedFrame || isConverting) return;
+    if (activeCategory === "custom") {
+      setCustomWidth(String(parsedCustomWidth));
+    }
     setIsConverting(true);
     setConversionResult(null);
 
@@ -400,11 +404,19 @@ export const ResponsiveView: React.FC = () => {
           </label>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
             <input
-              type="number"
-              min={320}
-              max={2560}
+              type="text"
+              inputMode="numeric"
+              placeholder="300–2560"
               value={customWidth}
-              onChange={(e) => setCustomWidth(Math.max(300, parseInt(e.target.value) || 412))}
+              onChange={(e) => {
+                const digitsOnly = e.target.value.replace(/[^0-9]/g, "");
+                setCustomWidth(digitsOnly);
+              }}
+              onBlur={() => {
+                const parsed = parseInt(customWidth, 10);
+                const clamped = isNaN(parsed) ? 412 : Math.max(300, Math.min(2560, parsed));
+                setCustomWidth(String(clamped));
+              }}
               style={{
                 flex: 1,
                 padding: "8px 10px",

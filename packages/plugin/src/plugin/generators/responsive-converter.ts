@@ -110,9 +110,9 @@ export async function convertToResponsiveFrame(
             n.name.includes("SECTION 1")
         ) !== null);
 
-    if (isMobileTarget && isPoshLandingPage) {
+    if (mode !== "direct" && isMobileTarget && isPoshLandingPage) {
       return await buildSmartMobileLandingPage(sourceNode, targetWidth, options);
-    } else if (isWideWebTarget && isMobileSource && mode !== "direct") {
+    } else if (mode !== "direct" && isWideWebTarget && isMobileSource) {
       return await buildSmartDesktopWebPage(sourceNode, targetWidth, options);
     } else {
       return await reflowDirectTree(sourceNode, targetWidth, options);
@@ -3267,7 +3267,17 @@ function compactMobileNavbar(header: FrameNode, targetWidth: number): void {
       menuBtn.counterAxisAlignItems = "CENTER";
       menuBtn.itemSpacing = 4;
       menuBtn.fills = [];
-      const barColor: RGB = { r: 0.12, g: 0.15, b: 0.2 };
+      let isDarkHeader = false;
+      try {
+        if (Array.isArray(header.fills)) {
+          const solid = header.fills.find((fl: any) => fl.type === "SOLID" && fl.visible !== false) as SolidPaint | undefined;
+          if (solid?.color) {
+            const lum = 0.299 * solid.color.r + 0.587 * solid.color.g + 0.114 * solid.color.b;
+            if (lum < 0.45) isDarkHeader = true;
+          }
+        }
+      } catch { }
+      const barColor: RGB = isDarkHeader ? { r: 0.94, g: 0.95, b: 0.97 } : { r: 0.12, g: 0.15, b: 0.2 };
       for (let i = 0; i < 3; i++) {
         const bar = figma.createRectangle();
         bar.resize(18, 2);
@@ -5598,8 +5608,13 @@ async function reflowDirectTree(
     createNewFrame = true,
   } = options;
 
+  const isSmartMode = options.mode !== "direct";
+  const scaleRatio = Math.max(0.35, Math.min(1.5, targetWidth / Math.max(1, sourceNode.width)));
   const horizontalPadding =
-    options.horizontalPadding ?? (targetWidth <= 480 ? 16 : targetWidth <= 900 ? 24 : 64);
+    options.horizontalPadding ??
+    (isSmartMode
+      ? targetWidth <= 480 ? 16 : targetWidth <= 900 ? 24 : 64
+      : Math.max(12, Math.min(64, Math.round(toNum((sourceNode as any).paddingLeft) * scaleRatio) || (targetWidth <= 520 ? 16 : 32))));
   const contentWidth = targetWidth - horizontalPadding * 2;
 
   let workingFrame: FrameNode;
@@ -5610,8 +5625,9 @@ async function reflowDirectTree(
 
     const deviceLabel =
       targetWidth <= 480 ? "Mobile" : targetWidth <= 900 ? "Tablet" : "Desktop";
+    const modeTag = isSmartMode ? "Smart" : "Direct";
     workingFrame.name =
-      options.targetName || `${sourceNode.name} | ${deviceLabel} (${targetWidth}px)`;
+      options.targetName || `${sourceNode.name} | ${deviceLabel} ${modeTag} (${targetWidth}px)`;
   } else {
     workingFrame = sourceNode;
   }
@@ -5764,22 +5780,38 @@ async function reflowDirectTree(
             frame.layoutSizingHorizontal = "FILL";
           } catch { }
 
-          if (isHeaderOrNav && targetWidth <= 520) {
-            compactMobileNavbar(frame, targetWidth);
-            return;
-          } else if (isHeaderOrNav) {
-            safeSetLayoutMode(frame, "HORIZONTAL");
-            safeSetPrimaryAlign(frame, "SPACE_BETWEEN");
-            safeSetCounterAlign(frame, "CENTER");
-            safeSetPadding(frame, 16, horizontalPadding, 16, horizontalPadding);
-            for (const navChild of frame.children) {
-              if ((navChild.name || "").toLowerCase().includes("hamburger") || (navChild.name || "").toLowerCase().includes("menu button")) {
-                navChild.visible = false;
-              } else if (navChild.type === "FRAME") {
-                navChild.visible = true;
+          if (isSmartMode) {
+            if (isHeaderOrNav && targetWidth <= 520) {
+              compactMobileNavbar(frame, targetWidth);
+              return;
+            } else if (isHeaderOrNav) {
+              safeSetLayoutMode(frame, "HORIZONTAL");
+              safeSetPrimaryAlign(frame, "SPACE_BETWEEN");
+              safeSetCounterAlign(frame, "CENTER");
+              safeSetPadding(frame, 16, horizontalPadding, 16, horizontalPadding);
+              for (const navChild of frame.children) {
+                const nLow = (navChild.name || "").toLowerCase();
+                if (nLow.includes("hamburger") || nLow.includes("menu button") || nLow.includes("mobile menu")) {
+                  navChild.visible = false;
+                } else if (navChild.type === "FRAME") {
+                  navChild.visible = true;
+                  if (targetWidth <= 959 && navChild.children && navChild.children.length >= 2) {
+                    try { (navChild as FrameNode).itemSpacing = Math.min(toNum((navChild as FrameNode).itemSpacing) || 16, 12); } catch { }
+                  }
+                }
               }
+              return;
             }
-            return;
+          } else if (isHeaderOrNav) {
+            // Direct Tree: preserve existing links/nodes untouched without hiding or injecting hamburger
+            if (frame.layoutMode === "NONE") safeSetLayoutMode(frame, "HORIZONTAL");
+            if (targetWidth <= 680 && frame.children && frame.children.length >= 2) {
+              try {
+                (frame as any).layoutWrap = "WRAP";
+                safeSetItemSpacing(frame, 8);
+              } catch { }
+            }
+            safeSetPadding(frame, undefined, horizontalPadding, undefined, horizontalPadding);
           }
 
           if (frame.layoutMode === "NONE" || (frame.layoutMode as string) === "GRID") {
@@ -5789,11 +5821,22 @@ async function reflowDirectTree(
             safeSetCounterAlign(frame, "MIN");
           }
 
-          // Standard section padding
+          // Section padding: Smart uses curated device breakpoints; Direct scales existing padding proportionally
           const pt = toNum(frame.paddingTop);
           const pb = toNum(frame.paddingBottom);
+          const plS = toNum(frame.paddingLeft);
+          const prS = toNum(frame.paddingRight);
 
-          if (targetWidth <= 520) {
+          if (!isSmartMode) {
+            safeSetPadding(
+              frame,
+              Math.round(pt * scaleRatio),
+              plS > 0 ? Math.max(12, Math.round(prS * scaleRatio)) : 0,
+              Math.round(pb * scaleRatio),
+              plS > 0 ? Math.max(12, Math.round(plS * scaleRatio)) : 0
+            );
+            safeSetItemSpacing(frame, Math.max(4, Math.round(toNum(frame.itemSpacing) * scaleRatio)));
+          } else if (targetWidth <= 520) {
             safeSetPadding(
               frame,
               Math.min(28, Math.max(16, pt)),
@@ -5811,6 +5854,34 @@ async function reflowDirectTree(
               horizontalPadding
             );
             safeSetItemSpacing(frame, Math.max(20, toNum(frame.itemSpacing)));
+          }
+
+          // Smart Desktop enhancement: split stacked hero sections into 2-column desktop hero when text+media children fit
+          if (
+            isSmartMode &&
+            targetWidth >= 960 &&
+            lowerName.includes("hero") &&
+            frame.layoutMode === "VERTICAL" &&
+            frame.children &&
+            frame.children.length === 2
+          ) {
+            const hasMediaChild = frame.children.some((c) => {
+              const cn = (c.name || "").toLowerCase();
+              return (
+                cn.includes("img") ||
+                cn.includes("image") ||
+                cn.includes("media") ||
+                cn.includes("visual") ||
+                cn.includes("mockup") ||
+                ("fills" in c && Array.isArray((c as any).fills) && (c as any).fills.some((fl: any) => fl.type === "IMAGE"))
+              );
+            });
+            if (hasMediaChild) {
+              safeSetLayoutMode(frame, "HORIZONTAL");
+              safeSetPrimaryAlign(frame, "SPACE_BETWEEN");
+              safeSetCounterAlign(frame, "CENTER");
+              safeSetItemSpacing(frame, 48);
+            }
           }
 
           if (frame.layoutMode !== "NONE") {
@@ -5892,16 +5963,58 @@ async function reflowDirectTree(
             (frame.layoutMode as string) === "GRID" ||
             frame.layoutMode === "HORIZONTAL");
 
-        if (reflowGrids && isMultiCol && targetWidth <= 520) {
+        if (reflowGrids && isMultiCol) {
           const totalChildWidth = frame.children.reduce((sum, c) => sum + c.width, 0);
-          // Only reflow if total child width exceeds available width OR children are substantial cards (height >= 70)
-          if (totalChildWidth > availableWidth || frame.children.some((c) => c.width > availableWidth * 0.45 && toNum(c.height) >= 70)) {
+          if (targetWidth <= 520) {
+            if (
+              totalChildWidth > availableWidth ||
+              frame.children.some((c) => c.width > availableWidth * 0.45 && toNum(c.height) >= 70)
+            ) {
+              safeSetLayoutMode(frame, "VERTICAL");
+              safeSetItemSpacing(frame, isSmartMode ? 16 : 12);
+              safeSetPrimaryAlign(frame, "MIN");
+              safeSetCounterAlign(frame, "MIN");
+              gridsReflowed++;
+            }
+          } else if (isSmartMode && targetWidth < 960 && frame.children.length >= 3 && totalChildWidth > availableWidth) {
+            // Smart Tablet 2-Column Wrapped Grid
+            safeSetLayoutMode(frame, "HORIZONTAL");
+            try { (frame as any).layoutWrap = "WRAP"; } catch { }
+            safeSetItemSpacing(frame, 16);
+            try { (frame as any).counterAxisSpacing = 16; } catch { }
+            const twoColW = Math.max(160, Math.floor((availableWidth - 16) / 2));
+            for (const c of frame.children) {
+              if ("resize" in c) {
+                try { (c as FrameNode).resize(twoColW, c.height); } catch { }
+              }
+            }
+            gridsReflowed++;
+          } else if (!isSmartMode && targetWidth < 960 && totalChildWidth > availableWidth) {
+            // Direct Tablet: stack overflowing multi-col vertically to preserve strict hierarchy
             safeSetLayoutMode(frame, "VERTICAL");
-            safeSetItemSpacing(frame, 14);
-            safeSetPrimaryAlign(frame, "MIN");
-            safeSetCounterAlign(frame, "MIN");
+            safeSetItemSpacing(frame, 16);
             gridsReflowed++;
           }
+        }
+
+        // Smart Desktop: expand vertical card stacks (2-4 similar cards) into multi-column horizontal grids
+        if (
+          isSmartMode &&
+          reflowGrids &&
+          targetWidth >= 960 &&
+          !isTopLevelSection &&
+          !isHeaderOrNav &&
+          frame.layoutMode === "VERTICAL" &&
+          frame.children &&
+          frame.children.length >= 2 &&
+          frame.children.length <= 4 &&
+          frame.children.every((c) => c.type === "FRAME" && ((c as FrameNode).fills as any)?.length > 0 && toNum(c.height) >= 80)
+        ) {
+          safeSetLayoutMode(frame, "HORIZONTAL");
+          safeSetItemSpacing(frame, 20);
+          safeSetPrimaryAlign(frame, "MIN");
+          safeSetCounterAlign(frame, "MIN");
+          gridsReflowed++;
         }
 
         // Media / Image Frame detection:
@@ -6001,12 +6114,14 @@ async function reflowDirectTree(
           if (frame.layoutMode === "NONE") safeSetLayoutMode(frame, "HORIZONTAL");
           safeSetPrimaryAlign(frame, "CENTER");
           safeSetCounterAlign(frame, "CENTER");
-          safeSetPadding(frame, 15, 24, 15, 24);
-          if (toNum(frame.cornerRadius) < 8) safeSetCornerRadius(frame, 10);
-          if (frame.height < 48) {
-            try { frame.resize(frame.width, 48); } catch { }
+          if (isSmartMode) {
+            safeSetPadding(frame, 15, 24, 15, 24);
+            if (toNum(frame.cornerRadius) < 8) safeSetCornerRadius(frame, 10);
+            if (frame.height < 48) {
+              try { frame.resize(frame.width, 48); } catch { }
+            }
           }
-          const fillBtn = targetWidth <= 520 || availableWidth <= 420;
+          const fillBtn = isSmartMode ? (targetWidth <= 520 || availableWidth <= 420) : frame.width > availableWidth;
           try {
             frame.layoutPositioning = "AUTO";
             frame.layoutSizingHorizontal = fillBtn ? "FILL" : "HUG";
@@ -6019,10 +6134,12 @@ async function reflowDirectTree(
           if (frame.layoutMode === "NONE") safeSetLayoutMode(frame, "HORIZONTAL");
           safeSetPrimaryAlign(frame, "CENTER");
           safeSetCounterAlign(frame, "CENTER");
-          safeSetPadding(frame, 12, 20, 12, 20);
-          if (toNum(frame.cornerRadius) < 6) safeSetCornerRadius(frame, 8);
-          if (frame.height < 42) {
-            try { frame.resize(frame.width, 42); } catch { }
+          if (isSmartMode) {
+            safeSetPadding(frame, 12, 20, 12, 20);
+            if (toNum(frame.cornerRadius) < 6) safeSetCornerRadius(frame, 8);
+            if (frame.height < 42) {
+              try { frame.resize(frame.width, 42); } catch { }
+            }
           }
           try {
             frame.layoutPositioning = "AUTO";
@@ -6040,27 +6157,43 @@ async function reflowDirectTree(
           if (targetWidth <= 520 || frame.layoutMode === "NONE") {
             safeSetLayoutMode(frame, "VERTICAL");
           }
-          safeSetPrimaryAlign(frame, "MIN");
-          safeSetCounterAlign(frame, "MIN");
-          safeSetPadding(frame, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20);
-          safeSetItemSpacing(frame, 12);
-          if (toNum(frame.cornerRadius) < 8) {
-            safeSetCornerRadius(frame, 14);
+          if (isSmartMode) {
+            safeSetPrimaryAlign(frame, "MIN");
+            safeSetCounterAlign(frame, "MIN");
+            safeSetPadding(frame, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20, targetWidth <= 520 ? 16 : 20);
+            safeSetItemSpacing(frame, 12);
+            if (toNum(frame.cornerRadius) < 8) {
+              safeSetCornerRadius(frame, 14);
+            }
+          } else {
+            // Direct Tree: clamp/scale card padding & keep original style/alignment
+            safeSetPadding(
+              frame,
+              Math.max(8, Math.round(toNum(frame.paddingTop) * scaleRatio)),
+              Math.max(8, Math.round(toNum(frame.paddingRight) * scaleRatio)),
+              Math.max(8, Math.round(toNum(frame.paddingBottom) * scaleRatio)),
+              Math.max(8, Math.round(toNum(frame.paddingLeft) * scaleRatio))
+            );
           }
+          const isInWrappingRow = (frame.parent as any)?.layoutWrap === "WRAP";
           try {
             frame.layoutPositioning = "AUTO";
-            frame.layoutSizingHorizontal = "FILL";
-            frame.layoutAlign = "STRETCH";
+            if (!isInWrappingRow) {
+              frame.layoutSizingHorizontal = "FILL";
+              frame.layoutAlign = "STRETCH";
+            }
           } catch { }
         } else if (role === "SECTION") {
-          if (targetWidth <= 520) {
-            if (toNum(frame.paddingLeft) < 14) safeSetPadding(frame, undefined, undefined, undefined, 16);
-            if (toNum(frame.paddingRight) < 14) safeSetPadding(frame, undefined, 16, undefined, undefined);
-            safeSetPadding(frame, 20, undefined, 24, undefined);
-            safeSetItemSpacing(frame, 16);
-          } else {
-            safeSetPadding(frame, 48, horizontalPadding, 48, horizontalPadding);
-            safeSetItemSpacing(frame, 24);
+          if (isSmartMode) {
+            if (targetWidth <= 520) {
+              if (toNum(frame.paddingLeft) < 14) safeSetPadding(frame, undefined, undefined, undefined, 16);
+              if (toNum(frame.paddingRight) < 14) safeSetPadding(frame, undefined, 16, undefined, undefined);
+              safeSetPadding(frame, 20, undefined, 24, undefined);
+              safeSetItemSpacing(frame, 16);
+            } else {
+              safeSetPadding(frame, 48, horizontalPadding, 48, horizontalPadding);
+              safeSetItemSpacing(frame, 24);
+            }
           }
         } else {
           // CONTAINER (transparent structural wrapper, div, col, row, inner):
@@ -6069,10 +6202,13 @@ async function reflowDirectTree(
             safeSetPrimaryAlign(frame, "MIN");
             safeSetCounterAlign(frame, "MIN");
           }
-          safeSetItemSpacing(frame, 8);
+          if (isSmartMode) {
+            safeSetItemSpacing(frame, 8);
+          }
         }
 
         // SIZING: FILL CONTAINER (WIDTH) & HUG CONTENT (HEIGHT)
+        const inWrapParent = (frame.parent as any)?.layoutWrap === "WRAP";
         if (parentLayout === "VERTICAL") {
           try {
             frame.layoutPositioning = "AUTO";
@@ -6090,7 +6226,7 @@ async function reflowDirectTree(
             try {
               if (frame.layoutMode === "VERTICAL") {
                 frame.primaryAxisSizingMode = "AUTO";
-              } else if (frame.layoutMode === "HORIZONTAL") {
+              } else {
                 frame.counterAxisSizingMode = "AUTO";
               }
               frame.layoutSizingVertical = "HUG";
@@ -6098,7 +6234,7 @@ async function reflowDirectTree(
           }
         } else if (parentLayout === "HORIZONTAL") {
           try {
-            frame.layoutSizingHorizontal = "FILL";
+            frame.layoutSizingHorizontal = inWrapParent ? "FIXED" : "FILL";
           } catch { }
           if (frame.layoutMode !== "NONE") {
             try {
@@ -6112,8 +6248,9 @@ async function reflowDirectTree(
           }
         }
 
-        const currentWidth =
-          frame.layoutSizingHorizontal === "FILL" || frame.width > availableWidth
+        const currentWidth = inWrapParent
+          ? Math.min(availableWidth, Math.max(60, frame.width))
+          : frame.layoutSizingHorizontal === "FILL" || frame.width > availableWidth
             ? availableWidth
             : Math.max(availableWidth, frame.width);
         const innerAvailableWidth = Math.max(
@@ -6213,8 +6350,9 @@ async function reflowDirectTree(
     }
   }
 
-  // Post-order safety normalization: only apply mobile-centric card vertical stacking on mobile targets
-  if (targetWidth <= 520) {
+  // Post-order safety normalization: Smart Mobile mode normalizes nested cards & buttons into clean mobile blocks;
+  // Direct Tree skips destructive rewrites to preserve original tree fidelity.
+  if (isSmartMode && targetWidth <= 520) {
     try {
       fixAllCardsAndContainers(workingFrame, targetWidth);
     } catch (fixErr) {
