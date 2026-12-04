@@ -223,18 +223,35 @@ export async function runMcpServer(): Promise<void> {
             };
           }
 
+          function formatFillsSummary(fills?: any[]): string {
+            if (!Array.isArray(fills) || fills.length === 0) return "none";
+            return fills
+              .filter((f) => f && f.visible !== false)
+              .map((f) => {
+                if (f.type === "SOLID" && f.color) {
+                  const hex = `#${[f.color.r, f.color.g, f.color.b]
+                    .map((n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, "0"))
+                    .join("")
+                    .toUpperCase()}`;
+                  return f.opacity !== undefined && f.opacity < 1 ? `${hex} (${Math.round(f.opacity * 100)}%)` : hex;
+                }
+                return String(f.type || "FILL");
+              })
+              .join(", ") || "none";
+          }
+
           function formatNodeTree(node: any, indent = "   "): string {
-            let str = `- Dimensions: ${Math.round(node.width)} × ${Math.round(node.height)}, AL: \`${node.layoutMode || "NONE"}\`, Sizing: [H:\`${node.layoutSizingHorizontal || "FIXED"}\`, V:\`${node.layoutSizingVertical || "FIXED"}\`]\n`;
+            let str = `- Dimensions: ${Math.round(node.width)} × ${Math.round(node.height)}, AL: \`${node.layoutMode || "NONE"}\`, Sizing: [H:\`${node.layoutSizingHorizontal || "FIXED"}\`, V:\`${node.layoutSizingVertical || "FIXED"}\`], Fills: \`${formatFillsSummary(node.fills)}\`\n`;
             if (node.text) {
               str += `${indent}- Text: "${node.text}"\n`;
             }
             if (node.children && node.children.length > 0) {
               str += `${indent}- Children (${node.children.length}):\n`;
               for (const child of node.children) {
-                str += `${indent}  • **${child.name}** (\`${child.type}\`, ${Math.round(child.width)}×${Math.round(child.height)}, AL: \`${child.layoutMode || "NONE"}\`${child.text ? `, "${child.text.slice(0, 30)}..."` : ""})\n`;
+                str += `${indent}  • **${child.name}** (\`${child.type}\`, ${Math.round(child.width)}×${Math.round(child.height)}, AL: \`${child.layoutMode || "NONE"}\`, Fills: \`${formatFillsSummary(child.fills)}\`${child.text ? `, "${child.text.slice(0, 30)}..."` : ""})\n`;
                 if (child.children && child.children.length > 0) {
                   for (const grandchild of child.children) {
-                    str += `${indent}    - **${grandchild.name}** (\`${grandchild.type}\`, ${Math.round(grandchild.width)}×${Math.round(grandchild.height)}${grandchild.text ? `, "${grandchild.text.slice(0, 25)}..."` : ""})\n`;
+                    str += `${indent}    - **${grandchild.name}** (\`${grandchild.type}\`, ${Math.round(grandchild.width)}×${Math.round(grandchild.height)}, Fills: \`${formatFillsSummary(grandchild.fills)}\`${grandchild.text ? `, "${grandchild.text.slice(0, 25)}..."` : ""})\n`;
                   }
                 }
               }

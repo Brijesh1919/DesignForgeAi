@@ -26,18 +26,22 @@ interface DOMExtractorOptions {
  */
 function resolveCssVariablesInString(str: string, element: HTMLElement, win: Window): string {
   if (!str || !str.includes("var(")) return str;
-  return str.replace(/var\((--[^)]+)\)/g, (match, varName) => {
-    const trimmedVar = varName.trim();
-    let current: HTMLElement | null = element;
-    while (current && current.nodeType === Node.ELEMENT_NODE) {
-      const val = win.getComputedStyle(current).getPropertyValue(trimmedVar);
-      if (val && val.trim() !== "") {
-        return val.trim();
+  let result = str;
+  for (let pass = 0; pass < 3 && result.includes("var("); pass++) {
+    result = result.replace(/var\(\s*(--[^,)\s]+)(?:\s*,\s*([^)]+))?\)/g, (match, varName, fallback) => {
+      const trimmedVar = String(varName).trim();
+      let current: HTMLElement | null = element;
+      while (current && current.nodeType === Node.ELEMENT_NODE) {
+        const val = win.getComputedStyle(current).getPropertyValue(trimmedVar);
+        if (val && val.trim() !== "") {
+          return val.trim();
+        }
+        current = current.parentElement;
       }
-      current = current.parentElement;
-    }
-    return match;
-  });
+      return fallback ? String(fallback).trim() : match;
+    });
+  }
+  return result;
 }
 
 /**
@@ -60,7 +64,7 @@ function rgbaToHex(rgbaStr: string, doc?: Document): string {
     return trimmed.toUpperCase();
   }
 
-  // Use canvas to parse the color string
+  // Use canvas to parse the color string safely (clear first so invalid colors stay transparent instead of #000000)
   if (targetDoc) {
     try {
       const canvas = targetDoc.createElement("canvas");
@@ -68,6 +72,8 @@ function rgbaToHex(rgbaStr: string, doc?: Document): string {
       canvas.height = 1;
       const ctx = canvas.getContext("2d");
       if (ctx) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = "rgba(0, 0, 0, 0)";
         ctx.fillStyle = rgbaStr;
         ctx.fillRect(0, 0, 1, 1);
         const data = ctx.getImageData(0, 0, 1, 1).data;
@@ -102,6 +108,135 @@ function rgbaToHex(rgbaStr: string, doc?: Document): string {
   }
 
   return `#${r}${g}${b}${a}`.toUpperCase();
+}
+
+/**
+ * Splits a CSS gradient stop expression at top-level commas and extracts all color tokens
+ * across hex, rgb(a), hsl(a), oklch, oklab, lab, lch, color(...), named colors, and transparent.
+ */
+function extractGradientColorStops(gradientExpr: string, doc: Document): any[] {
+  const openIdx = gradientExpr.indexOf("(");
+  const closeIdx = gradientExpr.lastIndexOf(")");
+  if (openIdx === -1 || closeIdx <= openIdx) return [];
+  const inner = gradientExpr.slice(openIdx + 1, closeIdx);
+
+  // Split by top-level commas
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+
+  // Drop leading direction/angle/shape argument (e.g. `135deg`, `to bottom right`, `circle at center`)
+  if (
+    parts[0] &&
+    (/^(to\s+|circle\b|ellipse\b|closest-|farthest-|at\s+)/i.test(parts[0]) ||
+      /^-?[\d.]+(?:deg|rad|grad|turn)$/i.test(parts[0]))
+  ) {
+    parts.shift();
+  }
+
+  const rawStops: Array<{ hex: string; pos?: number }> = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const fnOrHex = part.match(
+      /^((?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^)]+\)|#[0-9a-fA-F]{3,8}\b|[a-zA-Z]+)(?:\s+([\d.]+)%)?/i
+    );
+    if (!fnOrHex || !fnOrHex[1]) continue;
+    const cStr = fnOrHex[1];
+    const hex = rgbaToHex(cStr, doc);
+    if (cStr.toLowerCase() !== "transparent" && cStr.toLowerCase() !== "#00000000" && hex === "#00000000") {
+      // Fallback regex if canvas didn't recognize
+      continue;
+    }
+    const pos = fnOrHex[2] !== undefined ? Math.max(0, Math.min(1, parseFloat(fnOrHex[2]) / 100)) : undefined;
+    rawStops.push({ hex, pos });
+  }
+
+  if (rawStops.length < 2) return [];
+  return rawStops.map((s, idx) => ({
+    position: s.pos ?? idx / (rawStops.length - 1),
+    color: s.hex.substring(0, 7),
+    opacity: s.hex.length > 7 ? parseInt(s.hex.substring(7, 9), 16) / 255 : 1.0,
+  }));
+}
+
+/**
+ * Extracts background fills (SOLID, gradients) and optional background image URL from any element's computed styles.
+ */
+function extractBackgroundFills(
+  element: HTMLElement,
+  style: CSSStyleDeclaration,
+  win: Window
+): { fills: any[]; imageRef?: string; isBgTransparent: boolean } {
+  const doc = element.ownerDocument;
+  const bgClip = (style.webkitBackgroundClip || style.backgroundClip || "").toLowerCase();
+  const isTextClipped = bgClip.includes("text");
+
+  const resolvedBgCol = resolveCssVariablesInString(style.backgroundColor, element, win);
+  const bgCol = rgbaToHex(resolvedBgCol, doc);
+  const isBgTransparent =
+    isTextClipped ||
+    bgCol === "#00000000" ||
+    (bgCol.length === 9 && bgCol.endsWith("00")) ||
+    style.backgroundColor === "transparent";
+
+  const fills: any[] = [];
+  if (!isBgTransparent && style.backgroundColor) {
+    fills.push({
+      type: "SOLID",
+      color: bgCol.substring(0, 7),
+      opacity: bgCol.length > 7 ? parseInt(bgCol.substring(7, 9), 16) / 255 : 1.0,
+    });
+  }
+
+  let imageRef: string | undefined = undefined;
+  const bgImgRaw = style.backgroundImage;
+  if (!isTextClipped && bgImgRaw && bgImgRaw !== "none") {
+    const resolvedBgImg = resolveCssVariablesInString(bgImgRaw, element, win);
+
+    // Split multiple layered backgrounds (e.g. `linear-gradient(...), url(...)`) in reverse CSS order (bottom -> top for Figma)
+    const layers: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < resolvedBgImg.length; i++) {
+      const ch = resolvedBgImg[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        layers.push(resolvedBgImg.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    layers.push(resolvedBgImg.slice(start).trim());
+
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const layer = layers[i] || "";
+      const urlMatch = layer.match(/url\(["']?([^"')]+)["']?\)/i);
+      if (urlMatch && urlMatch[1]) {
+        imageRef = urlMatch[1];
+      } else if (layer.includes("gradient")) {
+        const stops = extractGradientColorStops(layer, doc);
+        if (stops.length >= 2) {
+          const gType = layer.includes("radial") ? "GRADIENT_RADIAL" : "GRADIENT_LINEAR";
+          fills.push({
+            type: gType,
+            gradientStops: stops,
+          });
+        }
+      }
+    }
+  }
+
+  return { fills, imageRef, isBgTransparent };
 }
 
 /**
@@ -303,6 +438,16 @@ function extractPseudoElement(
         opacity: bgCol.length > 7 ? parseInt(bgCol.substring(7, 9), 16) / 255 : 1.0,
       });
     }
+    if (hasBgImg && pseudoStyle.backgroundImage.includes("gradient")) {
+      const resolvedGrad = resolveCssVariablesInString(pseudoStyle.backgroundImage, parentEl, win);
+      const stops = extractGradientColorStops(resolvedGrad, parentEl.ownerDocument);
+      if (stops.length >= 2) {
+        fills.push({
+          type: resolvedGrad.includes("radial") ? "GRADIENT_RADIAL" : "GRADIENT_LINEAR",
+          gradientStops: stops,
+        });
+      }
+    }
 
     const pType = rawContent ? "TEXT" : "FRAME";
     const node: UINode = {
@@ -493,8 +638,8 @@ function traverseDOM(
   const borderBottomStyle = style.borderBottomStyle;
   const borderLeftStyle = style.borderLeftStyle;
 
-  const bgCol = rgbaToHex(style.backgroundColor, element.ownerDocument);
-  const isBgTransparent = bgCol === "#00000000" || (bgCol.length === 9 && bgCol.endsWith("00")) || style.backgroundColor === "transparent";
+  const bgInfo = extractBackgroundFills(element, style, win);
+  const isBgTransparent = bgInfo.isBgTransparent;
 
   const hasBorders = 
     (borderTopW > 0 && borderTopStyle !== "none") ||
@@ -514,6 +659,7 @@ function traverseDOM(
     element.childNodes.length === 1 && 
     element.childNodes[0]?.nodeType === Node.TEXT_NODE &&
     isBgTransparent &&
+    !bgInfo.imageRef &&
     !hasBorders &&
     (!style.boxShadow || style.boxShadow === "none") &&
     parsePixelValue(style.paddingTop) === 0 &&
@@ -526,48 +672,14 @@ function traverseDOM(
   }
 
   // Fills
-  const fills: any[] = [];
-  if (style.backgroundColor && !isBgTransparent) {
-    fills.push({
-      type: "SOLID",
-      color: bgCol.substring(0, 7),
-      opacity: bgCol.length > 7 ? parseInt(bgCol.substring(7, 9), 16) / 255 : 1.0,
-    });
-  }
+  const fills: any[] = [...bgInfo.fills];
 
   // Image reference
-  let imageRef = undefined;
+  let imageRef = bgInfo.imageRef;
   if (type === "IMAGE") {
-    imageRef = (element as HTMLImageElement).src || undefined;
-  }
-
-  if (style.backgroundImage && style.backgroundImage !== "none") {
-    const urlMatch = style.backgroundImage.match(/url\("?([^"]*)"?\)/);
-    if (urlMatch && urlMatch[1]) {
-      if (element.children.length === 0) {
-        type = "IMAGE";
-      }
-      imageRef = urlMatch[1];
-    } else if (style.backgroundImage.includes("gradient")) {
-      const colorMatches = style.backgroundImage.match(/(rgba?\(.*?\)|#[0-9a-fA-F]{3,8})/g);
-      if (colorMatches && colorMatches.length >= 2) {
-        const stops = colorMatches.map((cStr, idx) => {
-          const hex = rgbaToHex(cStr, element.ownerDocument);
-          const color = hex.substring(0, 7);
-          const opacity = hex.length > 7 ? parseInt(hex.substring(7, 9), 16) / 255 : 1.0;
-          return {
-            position: idx / (colorMatches.length - 1),
-            color,
-            opacity,
-          };
-        });
-        const gType = style.backgroundImage.includes("radial") ? "GRADIENT_RADIAL" : "GRADIENT_LINEAR";
-        fills.push({
-          type: gType,
-          gradientStops: stops,
-        });
-      }
-    }
+    imageRef = (element as HTMLImageElement).src || imageRef;
+  } else if (imageRef && element.children.length === 0 && fills.length === 0) {
+    type = "IMAGE";
   }
 
   const strokes: any[] = [];
@@ -994,8 +1106,13 @@ function validateDesignAnalysis(analysis: DesignAnalysis): void {
  * - Extracts inline <style> into CSS
  * - Preserves all SVG tags and attributes
  */
-function cleanAndNormalizeHtml(html: string): { html: string; cssFromHtml: string } {
-  if (!html) return { html: "", cssFromHtml: "" };
+function cleanAndNormalizeHtml(html: string): {
+  html: string;
+  cssFromHtml: string;
+  headTags: string;
+  bodyAttrs: string;
+} {
+  if (!html) return { html: "", cssFromHtml: "", headTags: "", bodyAttrs: "" };
   let cleaned = html.trim();
 
   // Strip generic markdown fences
@@ -1006,9 +1123,12 @@ function cleanAndNormalizeHtml(html: string): { html: string; cssFromHtml: strin
     try {
       const parsed = JSON.parse(cleaned);
       if (parsed && typeof parsed.html === "string") {
+        const inner = cleanAndNormalizeHtml(parsed.html);
         return {
-          html: cleanAndNormalizeHtml(parsed.html).html,
-          cssFromHtml: typeof parsed.css === "string" ? parsed.css : "",
+          html: inner.html,
+          cssFromHtml: [typeof parsed.css === "string" ? parsed.css : "", inner.cssFromHtml].filter(Boolean).join("\n"),
+          headTags: inner.headTags,
+          bodyAttrs: inner.bodyAttrs,
         };
       }
     } catch {
@@ -1032,12 +1152,34 @@ function cleanAndNormalizeHtml(html: string): { html: string; cssFromHtml: strin
     cleaned = cleaned.slice(1, -1);
   }
 
-  // Extract <style> if present
-  let cssFromHtml = "";
-  const styleMatch = cleaned.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
-  if (styleMatch && styleMatch[1]) {
-    cssFromHtml = styleMatch[1].trim();
-    cleaned = cleaned.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "").trim();
+  // Extract ALL <style> blocks in document order (not just the first!)
+  const styleBlocks: string[] = [];
+  for (const m of cleaned.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
+    if (m[1]) styleBlocks.push(m[1].trim());
+  }
+  const cssFromHtml = styleBlocks.join("\n");
+  cleaned = cleaned.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "").trim();
+
+  // Preserve external stylesheets and CDN scripts (e.g. Tailwind CDN, Google Fonts)
+  const headTagList: string[] = [];
+  for (const m of cleaned.matchAll(/<link\b[^>]*>/gi)) {
+    headTagList.push(m[0]);
+  }
+  for (const m of cleaned.matchAll(/<script\b[^>]*src=["'][^"']+["'][^>]*>\s*<\/script>/gi)) {
+    headTagList.push(m[0]);
+  }
+  const headTags = headTagList.join("\n");
+
+  // Unwrap full HTML document (<!DOCTYPE>, <html>, <head>, <body>) while preserving body attributes (class, style)
+  let bodyAttrs = "";
+  cleaned = cleaned.replace(/<!DOCTYPE[^>]*>/gi, "");
+  cleaned = cleaned.replace(/<head[^>]*>[\s\S]*?<\/head>/gi, "");
+  const bodyMatch = cleaned.match(/<body([^>]*)>([\s\S]*?)<\/body>/i);
+  if (bodyMatch) {
+    bodyAttrs = (bodyMatch[1] || "").trim();
+    cleaned = (bodyMatch[2] || "").trim();
+  } else {
+    cleaned = cleaned.replace(/<\/?html[^>]*>/gi, "").trim();
   }
 
   // Fix escaped quotes in HTML attributes:
@@ -1074,7 +1216,7 @@ function cleanAndNormalizeHtml(html: string): { html: string; cssFromHtml: strin
     return `<img ${newAttrs.trim()}${endTag}`;
   });
 
-  return { html: cleaned.trim(), cssFromHtml };
+  return { html: cleaned.trim(), cssFromHtml, headTags, bodyAttrs };
 }
 
 /**
@@ -1087,7 +1229,7 @@ export function extractDesignFromHtmlCss(
 ): Promise<DesignAnalysis> {
   return new Promise((resolve, reject) => {
     try {
-      const { html: cleanHtml, cssFromHtml } = cleanAndNormalizeHtml(html);
+      const { html: cleanHtml, cssFromHtml, headTags, bodyAttrs } = cleanAndNormalizeHtml(html);
       const combinedCss = (css + (cssFromHtml ? "\n" + cssFromHtml : ""))
         .replace(/^```css\s*/i, "")
         .replace(/\s*```$/i, "")
@@ -1098,13 +1240,13 @@ export function extractDesignFromHtmlCss(
         return;
       }
 
-      // Check if CSS is completely missing or empty
+      // Check if CSS is completely missing or empty (unless external stylesheets / CDN scripts or inline styles exist)
       const rawRules = (combinedCss.match(/\{[\s\S]*?\}/g) || []).length;
       const strippedFallbackCss = combinedCss
         .replace(/\.design-root\s*\{[\s\S]*?\}|\*\s*\{[\s\S]*?\}/gi, "")
         .trim();
 
-      // If HTML contains semantic classes, verify CSS is not empty/fallback only
+      const hasExternalOrInlineStyling = headTags.length > 0 || /style=["'][^"']+["']/i.test(cleanHtml);
       const classMatches = cleanHtml.matchAll(/class=["']([^"']*)["']/gi);
       const detectedClasses = new Set<string>();
       for (const m of classMatches) {
@@ -1115,7 +1257,7 @@ export function extractDesignFromHtmlCss(
         }
       }
 
-      if (detectedClasses.size > 2 && (rawRules === 0 || strippedFallbackCss.length < 5)) {
+      if (!hasExternalOrInlineStyling && detectedClasses.size > 2 && (rawRules === 0 || strippedFallbackCss.length < 5)) {
         reject(new Error("CSS generation failed: AI returned HTML without usable CSS."));
         return;
       }
@@ -1144,20 +1286,21 @@ export function extractDesignFromHtmlCss(
         return;
       }
 
-      // Inject HTML and CSS into the preview document
+      // Inject HTML and CSS into the preview document, preserving head tags & body attributes
       doc.open();
       doc.write(`
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="UTF-8">
+          ${headTags}
           <style>
             html, body { margin: 0; padding: 0; box-sizing: border-box; min-height: ${viewportHeight}px; }
             * { box-sizing: border-box; }
             ${combinedCss}
           </style>
         </head>
-        <body>
+        <body${bodyAttrs ? " " + bodyAttrs : ""}>
           <div id="designforge-root" style="width: ${viewportWidth}px; min-height: ${viewportHeight}px; position: relative;">
             ${cleanHtml}
           </div>
@@ -1245,6 +1388,22 @@ export function extractDesignFromHtmlCss(
           }
 
           const rootFrameNode = traverseDOM(rootEl, win, { left: rect.left, top: rect.top }, options);
+
+          // Inherit root background color / gradient / image from <body> or <html> when #designforge-root itself has no background fill
+          if (rootFrameNode && (!rootFrameNode.style?.fills || rootFrameNode.style.fills.length === 0) && !rootFrameNode.imageRef) {
+            const bodyBg = doc.body ? extractBackgroundFills(doc.body, win.getComputedStyle(doc.body), win) : null;
+            const htmlBg = doc.documentElement ? extractBackgroundFills(doc.documentElement, win.getComputedStyle(doc.documentElement), win) : null;
+            const inheritedBg = (bodyBg && (bodyBg.fills.length > 0 || bodyBg.imageRef))
+              ? bodyBg
+              : (htmlBg && (htmlBg.fills.length > 0 || htmlBg.imageRef))
+                ? htmlBg
+                : null;
+            if (inheritedBg) {
+              rootFrameNode.style.fills = inheritedBg.fills;
+              if (inheritedBg.imageRef) rootFrameNode.imageRef = inheritedBg.imageRef;
+            }
+          }
+
           document.body.removeChild(iframe);
 
           if (!rootFrameNode) {
@@ -1447,11 +1606,13 @@ export function extractDesignFromHtmlCss(
           }
         };
 
+      const loadDelay = headTags.length > 0 ? 150 : 50;
+      const fallbackDelay = headTags.length > 0 ? 1500 : 150;
       iframe.onload = () => {
-        setTimeout(performExtraction, 50);
+        setTimeout(performExtraction, loadDelay);
       };
       // Fallback in case onload already fired synchronously upon doc.close()
-      setTimeout(performExtraction, 150);
+      setTimeout(performExtraction, fallbackDelay);
     } catch (err) {
       reject(err);
     }
