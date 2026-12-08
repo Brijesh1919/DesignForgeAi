@@ -201,21 +201,23 @@ function createSpeakerGrilleTexture(baseHex: number): THREE.CanvasTexture {
 /** Clean studio silhouette emblem for rear frosted glass */
 function createAppleSilhouetteGeometry(scale: number): THREE.ShapeGeometry {
   const body = new THREE.Shape();
-  body.moveTo(0, 0.34 * scale);
-  body.bezierCurveTo(0.18 * scale, 0.38 * scale, 0.42 * scale, 0.25 * scale, 0.43 * scale, 0.02 * scale);
-  body.bezierCurveTo(0.32 * scale, -0.02 * scale, 0.28 * scale, -0.18 * scale, 0.41 * scale, -0.27 * scale);
-  body.bezierCurveTo(0.36 * scale, -0.44 * scale, 0.22 * scale, -0.56 * scale, 0.12 * scale, -0.55 * scale);
-  body.bezierCurveTo(0.05 * scale, -0.54 * scale, 0.02 * scale, -0.51 * scale, 0, -0.51 * scale);
-  body.bezierCurveTo(-0.02 * scale, -0.51 * scale, -0.06 * scale, -0.55 * scale, -0.13 * scale, -0.55 * scale);
-  body.bezierCurveTo(-0.26 * scale, -0.55 * scale, -0.44 * scale, -0.34 * scale, -0.44 * scale, -0.02 * scale);
-  body.bezierCurveTo(-0.44 * scale, 0.27 * scale, -0.23 * scale, 0.38 * scale, 0, 0.34 * scale);
+  body.moveTo(0, 0.268 * scale);
+  body.bezierCurveTo(0.075 * scale, 0.268 * scale, 0.135 * scale, 0.302 * scale, 0.215 * scale, 0.302 * scale);
+  body.bezierCurveTo(0.295 * scale, 0.302 * scale, 0.365 * scale, 0.268 * scale, 0.402 * scale, 0.202 * scale);
+  body.bezierCurveTo(0.258 * scale, 0.135 * scale, 0.258 * scale, -0.095 * scale, 0.428 * scale, -0.162 * scale);
+  body.bezierCurveTo(0.388 * scale, -0.325 * scale, 0.302 * scale, -0.49 * scale, 0.198 * scale, -0.49 * scale);
+  body.bezierCurveTo(0.132 * scale, -0.49 * scale, 0.092 * scale, -0.448 * scale, 0, -0.448 * scale);
+  body.bezierCurveTo(-0.092 * scale, -0.448 * scale, -0.132 * scale, -0.49 * scale, -0.205 * scale, -0.49 * scale);
+  body.bezierCurveTo(-0.335 * scale, -0.49 * scale, -0.448 * scale, -0.235 * scale, -0.448 * scale, -0.015 * scale);
+  body.bezierCurveTo(-0.448 * scale, 0.192 * scale, -0.315 * scale, 0.302 * scale, -0.202 * scale, 0.302 * scale);
+  body.bezierCurveTo(-0.125 * scale, 0.302 * scale, -0.068 * scale, 0.268 * scale, 0, 0.268 * scale);
 
   const leaf = new THREE.Shape();
-  leaf.moveTo(0.01 * scale, 0.39 * scale);
-  leaf.bezierCurveTo(0.01 * scale, 0.52 * scale, 0.12 * scale, 0.62 * scale, 0.22 * scale, 0.63 * scale);
-  leaf.bezierCurveTo(0.22 * scale, 0.5 * scale, 0.12 * scale, 0.4 * scale, 0.01 * scale, 0.39 * scale);
+  leaf.moveTo(-0.008 * scale, 0.312 * scale);
+  leaf.bezierCurveTo(0.088 * scale, 0.316 * scale, 0.175 * scale, 0.415 * scale, 0.172 * scale, 0.565 * scale);
+  leaf.bezierCurveTo(0.055 * scale, 0.555 * scale, -0.016 * scale, 0.435 * scale, -0.008 * scale, 0.312 * scale);
 
-  return new THREE.ShapeGeometry([body, leaf], 20);
+  return new THREE.ShapeGeometry([body, leaf], 24);
 }
 
 /** Procedural brushed satin metal roughness map for organic aluminum/titanium micro-grain */
