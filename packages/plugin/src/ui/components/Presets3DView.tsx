@@ -32,6 +32,8 @@ interface AvailableFrameInfo {
   height: number;
 }
 
+type DeckSourceMode = "auto" | "children";
+
 type PresetType =
   | "hover-tilt"
   | "card-flip"
@@ -44,10 +46,14 @@ type PresetType =
 export const Presets3DView: React.FC = () => {
   const { sendMessage } = useFigmaMessages();
 
-  // Selection (Front & optional 2nd Back selection)
+  // Selection (Single, Multi-Select Option A, and Container Children Option B)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null);
+  const [selectedNodes, setSelectedNodes] = useState<SelectedNodeInfo[]>([]);
   const [selectedPreviewUrl, setSelectedPreviewUrl] = useState<string | null>(null);
   const [availableFrames, setAvailableFrames] = useState<AvailableFrameInfo[]>([]);
+  const [deckSourceMode, setDeckSourceMode] = useState<DeckSourceMode>("auto");
+  const [childCards, setChildCards] = useState<SelectedNodeInfo[]>([]);
+  const [isLoadingChildren, setIsLoadingChildren] = useState<boolean>(false);
 
   // Active preset
   const [presetType, setPresetType] = useState<PresetType>("hover-tilt");
@@ -84,7 +90,7 @@ export const Presets3DView: React.FC = () => {
   const [deckTopIdx, setDeckTopIdx] = useState<number>(0);
   const [deckSlideOut, setDeckSlideOut] = useState<{
     cardIdx: number;
-    dir: "next" | "prev";
+    side: "left" | "right";
     phase: "out" | "in";
   } | null>(null);
 
@@ -133,16 +139,23 @@ export const Presets3DView: React.FC = () => {
       if (!msg) return;
 
       if (msg.type === "CANVAS_SELECTION_RESULT") {
-        const selection = msg.payload?.selection || [];
+        const selection: SelectedNodeInfo[] = msg.payload?.selection || [];
         const previewUrl = msg.payload?.previewDataUrl || selection[0]?.previewDataUrl || null;
         const secondPreview = msg.payload?.secondaryPreviewUrl || selection[1]?.previewDataUrl || null;
         const frames: AvailableFrameInfo[] = msg.payload?.availableFrames || [];
 
         setAvailableFrames(frames);
         setSelectedPreviewUrl(previewUrl);
+        setSelectedNodes(selection);
+        setChildCards([]);
+        setIsLoadingChildren(false);
+
+        if (selection.length >= 2) {
+          setDeckSourceMode("auto");
+        }
 
         if (selection.length > 0) {
-          setSelectedNode(selection[0]);
+          setSelectedNode(selection[0] ?? null);
           if (selection.length >= 2 && selection[1]) {
             setBackNodeId(selection[1].id);
             setBackNodeName(selection[1].name);
@@ -152,6 +165,18 @@ export const Presets3DView: React.FC = () => {
         } else {
           setSelectedNode(null);
         }
+      } else if (msg.type === "CHILD_PREVIEWS_RESULT") {
+        setIsLoadingChildren(false);
+        const items: SelectedNodeInfo[] = (msg.payload?.items || []).map((item: any) => ({
+          id: item.id,
+          name: item.name,
+          type: item.type,
+          width: item.width,
+          height: item.height,
+          childrenCount: 0,
+          previewDataUrl: item.previewDataUrl,
+        }));
+        setChildCards(items);
       } else if (msg.type === "NODE_PREVIEW_RESULT") {
         if (msg.payload?.previewDataUrl) {
           setBackPreviewUrl(msg.payload.previewDataUrl);
@@ -189,26 +214,16 @@ export const Presets3DView: React.FC = () => {
     return () => cancelAnimationFrame(animId);
   }, [presetType, carouselDuration, floatDuration]);
 
-  const triggerDeckStep = (dir: "next" | "prev") => {
+  const triggerDeckStep = (side: "left" | "right" = "left") => {
     if (deckSlideOut) return;
     const halfMs = Math.max(140, Math.round(deckDuration * 500));
-    if (dir === "next") {
-      const movingCard = deckTopIdx;
-      setDeckSlideOut({ cardIdx: movingCard, dir: "next", phase: "out" });
-      setTimeout(() => {
-        setDeckTopIdx((prev) => (prev + 1) % 4);
-        setDeckSlideOut({ cardIdx: movingCard, dir: "next", phase: "in" });
-        setTimeout(() => setDeckSlideOut(null), halfMs);
-      }, halfMs);
-    } else {
-      const prevCard = (deckTopIdx + 3) % 4;
-      setDeckSlideOut({ cardIdx: prevCard, dir: "prev", phase: "out" });
-      setTimeout(() => {
-        setDeckTopIdx(prevCard);
-        setDeckSlideOut({ cardIdx: prevCard, dir: "prev", phase: "in" });
-        setTimeout(() => setDeckSlideOut(null), halfMs);
-      }, halfMs);
-    }
+    const movingCard = deckTopIdx;
+    setDeckSlideOut({ cardIdx: movingCard, side, phase: "out" });
+    setTimeout(() => {
+      setDeckTopIdx((prev) => (prev + 1) % 4);
+      setDeckSlideOut({ cardIdx: movingCard, side, phase: "in" });
+      setTimeout(() => setDeckSlideOut(null), halfMs);
+    }, halfMs);
   };
 
   // Auto-cycle for Coverflow & Card Deck when enabled
@@ -218,7 +233,7 @@ export const Presets3DView: React.FC = () => {
       return () => clearInterval(id);
     }
     if (presetType === "card-deck" && deckTrigger === "auto") {
-      const id = setInterval(() => triggerDeckStep("next"), 1400);
+      const id = setInterval(() => triggerDeckStep("left"), 1400);
       return () => clearInterval(id);
     }
   }, [presetType, coverflowAutoPlay, deckTrigger, deckTopIdx, deckDuration]);
@@ -231,6 +246,59 @@ export const Presets3DView: React.FC = () => {
     }, 1100);
     return () => clearInterval(interval);
   }, [autoTiltActive, presetType]);
+
+  const isMultiCardPreset =
+    presetType === "coverflow" || presetType === "card-deck" || presetType === "isometric-wall";
+
+  const hasUnpackableChildren = Boolean(
+    selectedNodes.length === 1 &&
+      selectedNode &&
+      selectedNode.childrenCount >= 2 &&
+      (selectedNode.type === "FRAME" ||
+        selectedNode.type === "GROUP" ||
+        selectedNode.type === "SECTION" ||
+        selectedNode.type === "COMPONENT" ||
+        selectedNode.type === "INSTANCE")
+  );
+
+  // Request child card thumbnails when Option B ("Use Inside Frame/Group") is active
+  useEffect(() => {
+    if (
+      isMultiCardPreset &&
+      deckSourceMode === "children" &&
+      selectedNodes.length === 1 &&
+      hasUnpackableChildren &&
+      selectedNode?.id
+    ) {
+      setIsLoadingChildren(true);
+      sendMessage({
+        type: "EXPORT_CHILD_PREVIEWS",
+        payload: { nodeId: selectedNode.id, maxCount: 6 },
+      });
+    }
+  }, [isMultiCardPreset, deckSourceMode, selectedNodes.length, hasUnpackableChildren, selectedNode?.id, sendMessage]);
+
+  const maxSlotsForPreset = presetType === "card-deck" ? 4 : presetType === "coverflow" ? 5 : 6;
+  const activeMultiCards: SelectedNodeInfo[] =
+    isMultiCardPreset && selectedNodes.length >= 2
+      ? selectedNodes.slice(0, maxSlotsForPreset)
+      : isMultiCardPreset && deckSourceMode === "children" && childCards.length >= 2
+        ? childCards.slice(0, maxSlotsForPreset)
+        : [];
+
+  const getSlotPreview = (slotIdx: number, fallbackTitle: string): { url: string | null; title: string } => {
+    if (activeMultiCards.length >= 2) {
+      const card = activeMultiCards[slotIdx % activeMultiCards.length];
+      return {
+        url: card?.previewDataUrl || selectedPreviewUrl || null,
+        title: card?.name || fallbackTitle,
+      };
+    }
+    return {
+      url: selectedPreviewUrl,
+      title: selectedNode?.name || fallbackTitle,
+    };
+  };
 
   const handleApplyPreset = () => {
     setIsApplying(true);
@@ -251,6 +319,13 @@ export const Presets3DView: React.FC = () => {
                   ? 0.3
                   : carouselDuration;
 
+    const cardNodeIds =
+      activeMultiCards.length >= 2 ? activeMultiCards.map((c) => c.id) : undefined;
+    const unpackContainerChildren =
+      isMultiCardPreset && selectedNodes.length === 1 && deckSourceMode === "children"
+        ? true
+        : undefined;
+
     sendMessage({
       type: "EXECUTE_APPLY_3D_PRESET",
       payload: {
@@ -259,6 +334,8 @@ export const Presets3DView: React.FC = () => {
         options: {
           backNodeId: backStyle === "custom" ? backNodeId || undefined : undefined,
           backStyle,
+          cardNodeIds,
+          unpackContainerChildren,
           tiltDirection,
           tiltAngle: presetType === "isometric-wall" ? wallAngle : tiltAngle,
           trigger: presetType === "card-deck" ? deckTrigger : flipTrigger,
@@ -344,12 +421,14 @@ export const Presets3DView: React.FC = () => {
     { title: "Purple Nebula", color: "linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%)", icon: "✨" },
   ];
 
-  // Dynamic preview card sizing based on canvas selection
-  const isLandscape = selectedNode ? selectedNode.width > selectedNode.height : true;
+  // Dynamic preview card sizing based on canvas selection (or unpacked child cards in Option B)
+  const previewSizeSource =
+    activeMultiCards.length >= 2 && activeMultiCards[0] ? activeMultiCards[0] : selectedNode;
+  const isLandscape = previewSizeSource ? previewSizeSource.width > previewSizeSource.height : true;
   let tiltCardW = 220;
   let tiltCardH = 135;
-  if (selectedNode && selectedNode.width > 0 && selectedNode.height > 0) {
-    const aspect = selectedNode.width / selectedNode.height;
+  if (previewSizeSource && previewSizeSource.width > 0 && previewSizeSource.height > 0) {
+    const aspect = previewSizeSource.width / previewSizeSource.height;
     if (aspect >= 1) {
       tiltCardW = Math.min(240, Math.max(160, Math.round(135 * aspect)));
       tiltCardH = Math.round(tiltCardW / aspect);
@@ -443,11 +522,19 @@ export const Presets3DView: React.FC = () => {
             <div style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                 <span style={{ fontWeight: 600, color: "var(--text-primary)", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden", maxWidth: "160px" }}>
-                  {selectedNode ? selectedNode.name : "No node selected"}
+                  {isMultiCardPreset && activeMultiCards.length >= 2
+                    ? `${activeMultiCards.length} Cards Ready`
+                    : selectedNode
+                      ? selectedNode.name
+                      : "No node selected"}
                 </span>
-                {selectedPreviewUrl && (
+                {(selectedPreviewUrl || activeMultiCards.length >= 2) && (
                   <span style={{ fontSize: "8.5px", padding: "1px 5px", borderRadius: "6px", background: "rgba(99, 102, 241, 0.2)", color: "#818CF8", fontWeight: 700, whiteSpace: "nowrap" }}>
-                    Fitted
+                    {isMultiCardPreset && activeMultiCards.length >= 2
+                      ? selectedNodes.length >= 2
+                        ? "Multi-Select"
+                        : "Inner Items"
+                      : "Fitted"}
                   </span>
                 )}
               </div>
@@ -456,9 +543,11 @@ export const Presets3DView: React.FC = () => {
                   ? backStyle === "custom" && backNodeName
                     ? `Front + Back ("${backNodeName}")`
                     : "Front only • Shift+Click 2 cards for custom back"
-                  : selectedNode
-                    ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
-                    : "A demo card will be created"}
+                  : isMultiCardPreset && activeMultiCards.length >= 2
+                    ? activeMultiCards.map((c) => c.name).slice(0, 3).join(", ") + (activeMultiCards.length > 3 ? ` +${activeMultiCards.length - 3}` : "")
+                    : selectedNode
+                      ? `${selectedNode.type} • ${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`
+                      : "A demo card will be created"}
               </span>
             </div>
           </div>
@@ -831,6 +920,134 @@ export const Presets3DView: React.FC = () => {
                 />
               </div>
             </>
+          )}
+
+          {isMultiCardPreset && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+                padding: "8px 9px",
+                borderRadius: "6px",
+                background: "rgba(99, 102, 241, 0.08)",
+                border: "1px solid rgba(99, 102, 241, 0.24)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-primary)" }}>
+                  Cards / Photos Source
+                </span>
+                <span style={{ fontSize: "9.5px", fontWeight: 600, color: "#818CF8" }}>
+                  {selectedNodes.length >= 2
+                    ? `${selectedNodes.length} Selected`
+                    : deckSourceMode === "children" && childCards.length >= 2
+                      ? `${childCards.length} Inner Items`
+                      : selectedNode
+                        ? "Single × Repeat"
+                        : "Demo Deck"}
+                </span>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
+                <button
+                  onClick={() => setDeckSourceMode("auto")}
+                  style={{
+                    padding: "4px 6px",
+                    borderRadius: "5px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    background:
+                      selectedNodes.length >= 2 || deckSourceMode === "auto"
+                        ? "#6366F1"
+                        : "var(--bg-tertiary)",
+                    color:
+                      selectedNodes.length >= 2 || deckSourceMode === "auto"
+                        ? "#FFFFFF"
+                        : "var(--text-secondary)",
+                    border: "1px solid var(--border-default)",
+                  }}
+                >
+                  Selected ({selectedNodes.length})
+                </button>
+                <button
+                  onClick={() => {
+                    if (!hasUnpackableChildren) return;
+                    setDeckSourceMode("children");
+                  }}
+                  disabled={!hasUnpackableChildren}
+                  style={{
+                    padding: "4px 6px",
+                    borderRadius: "5px",
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    cursor: hasUnpackableChildren ? "pointer" : "not-allowed",
+                    opacity: hasUnpackableChildren ? 1 : 0.5,
+                    background:
+                      selectedNodes.length < 2 && deckSourceMode === "children"
+                        ? "#6366F1"
+                        : "var(--bg-tertiary)",
+                    color:
+                      selectedNodes.length < 2 && deckSourceMode === "children"
+                        ? "#FFFFFF"
+                        : "var(--text-secondary)",
+                    border: "1px solid var(--border-default)",
+                  }}
+                >
+                  Inside Frame ({hasUnpackableChildren ? selectedNode?.childrenCount : 0})
+                </button>
+              </div>
+
+              {activeMultiCards.length >= 2 && (
+                <div style={{ display: "flex", gap: "4px", overflowX: "auto", paddingTop: "2px" }}>
+                  {activeMultiCards.map((c, ci) => (
+                    <div
+                      key={`${c.id}-${ci}`}
+                      title={c.name}
+                      style={{
+                        width: "30px",
+                        height: "30px",
+                        borderRadius: "4px",
+                        overflow: "hidden",
+                        border: "1px solid rgba(129, 140, 248, 0.45)",
+                        background: "var(--bg-tertiary)",
+                        flexShrink: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "9px",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      {c.previewDataUrl ? (
+                        <img
+                          src={c.previewDataUrl}
+                          alt={c.name}
+                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        />
+                      ) : (
+                        ci + 1
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ fontSize: "9.5px", color: "var(--text-secondary)", lineHeight: 1.35 }}>
+                {selectedNodes.length >= 2
+                  ? `Using ${Math.min(selectedNodes.length, maxSlotsForPreset)} Shift+Selected canvas items.`
+                  : deckSourceMode === "children"
+                    ? isLoadingChildren
+                      ? "Loading child cards & photos..."
+                      : childCards.length >= 2
+                        ? `Using ${Math.min(childCards.length, maxSlotsForPreset)} items inside "${selectedNode?.name}".`
+                        : "Need 2+ visible frames or photos inside container."
+                    : hasUnpackableChildren
+                      ? `Shift+Click multiple cards, or click Inside Frame (${selectedNode?.childrenCount}) to use each child.`
+                      : "Tip: Shift+Click 2–6 cards/photos on canvas for distinct cards."}
+              </div>
+            </div>
           )}
 
           {presetType === "coverflow" && (
@@ -1745,6 +1962,9 @@ export const Presets3DView: React.FC = () => {
                   const opacity = offset === 0 ? 1 : abs === 2 ? 0.56 : 0.84;
                   const zIndex = offset === 0 ? 30 : abs === 1 ? 20 : 5;
 
+                  const slotMedia = getSlotPreview(idx, `Slide ${idx + 1}`);
+                  const hasSlotPreview = Boolean(slotMedia.url);
+
                   return (
                     <div
                       key={`coverflow-${idx}`}
@@ -1770,14 +1990,14 @@ export const Presets3DView: React.FC = () => {
                             ? "0 20px 38px -10px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(99, 102, 241, 0.55)"
                             : "0 10px 20px -6px rgba(0, 0, 0, 0.38)",
                         border: "1px solid rgba(255, 255, 255, 0.25)",
-                        background: selectedPreviewUrl ? "#FFFFFF" : item.color,
+                        background: hasSlotPreview ? "#FFFFFF" : item.color,
                       }}
                     >
-                      {selectedPreviewUrl ? (
+                      {hasSlotPreview && slotMedia.url ? (
                         <div style={{ width: "100%", height: "100%", position: "relative" }}>
                           <img
-                            src={selectedPreviewUrl}
-                            alt={selectedNode?.name || `Slide ${idx + 1}`}
+                            src={slotMedia.url}
+                            alt={slotMedia.title}
                             style={{
                               width: "100%",
                               height: "100%",
@@ -1865,11 +2085,11 @@ export const Presets3DView: React.FC = () => {
                 onPointerUp={(e) => {
                   if (!dragStartPos) return;
                   if (dragOffset.x < -22) {
-                    triggerDeckStep("next");
+                    triggerDeckStep("left");
                   } else if (dragOffset.x > 22) {
-                    triggerDeckStep("prev");
+                    triggerDeckStep("right");
                   } else if (Math.abs(dragOffset.y) > 24 || !didDragGesture) {
-                    triggerDeckStep("next");
+                    triggerDeckStep("left");
                   }
                   setDragStartPos(null);
                   setDragOffset({ x: 0, y: 0 });
@@ -1905,28 +2125,22 @@ export const Presets3DView: React.FC = () => {
                   let zIndex = 40 - depth * 10;
 
                   if (isAnimatingThis && deckSlideOut.phase === "out") {
-                    if (deckSlideOut.dir === "next") {
-                      // Top card peels wide LEFT while staying ON TOP so the next card underneath appears!
-                      dx = -outDist;
-                      dy = -14;
-                      rot = -13;
-                      scale = 0.92;
-                      opacity = 0.94;
-                      zIndex = 60;
-                    } else {
-                      // Back card pulls wide RIGHT from behind before landing on TOP!
-                      dx = outDist;
-                      dy = -14;
-                      rot = 13;
-                      scale = 0.92;
-                      opacity = 0.94;
-                      zIndex = 5;
-                    }
+                    // Always peel the FRONT card wide off the top (zIndex 60) and tuck it to the back
+                    const sign = deckSlideOut.side === "right" ? 1 : -1;
+                    dx = sign * outDist;
+                    dy = -14;
+                    rot = sign * 13;
+                    scale = 0.92;
+                    opacity = 0.94;
+                    zIndex = 60;
                   } else if (depth === 0 && dragStartPos) {
                     dx += dragOffset.x * 0.85;
                     dy += dragOffset.y * 0.45;
                     rot += dragOffset.x * 0.09;
                   }
+
+                  const slotMedia = getSlotPreview(idx, `Deck Card ${idx + 1}`);
+                  const hasSlotPreview = Boolean(slotMedia.url);
 
                   return (
                     <div
@@ -1949,14 +2163,14 @@ export const Presets3DView: React.FC = () => {
                             ? "0 18px 34px -8px rgba(0, 0, 0, 0.52)"
                             : "0 8px 18px -6px rgba(0, 0, 0, 0.3)",
                         border: "1px solid rgba(255, 255, 255, 0.28)",
-                        background: selectedPreviewUrl ? "#FFFFFF" : item.color,
+                        background: hasSlotPreview ? "#FFFFFF" : item.color,
                       }}
                     >
-                      {selectedPreviewUrl ? (
+                      {hasSlotPreview && slotMedia.url ? (
                         <div style={{ width: "100%", height: "100%", position: "relative" }}>
                           <img
-                            src={selectedPreviewUrl}
-                            alt={selectedNode?.name || `Deck Card ${idx + 1}`}
+                            src={slotMedia.url}
+                            alt={slotMedia.title}
                             style={{
                               width: "100%",
                               height: "100%",
@@ -2142,10 +2356,13 @@ export const Presets3DView: React.FC = () => {
             const tileH = aspect < 1 ? 82 : Math.max(54, Math.round(82 / aspect));
             const tileW = aspect < 1 ? Math.max(52, Math.round(82 * aspect)) : 82;
 
+            const wallCount =
+              activeMultiCards.length >= 2 && activeMultiCards.length <= 4 ? 4 : 6;
+            const wallCols = wallCount === 4 ? 2 : 3;
             const tiles = [
               ...carouselMiniCards.slice(0, 5),
               { title: "Live Metrics", color: "#0D9488", icon: "📈" },
-            ];
+            ].slice(0, wallCount);
 
             return (
               <div
@@ -2160,7 +2377,7 @@ export const Presets3DView: React.FC = () => {
                 <div
                   style={{
                     display: "grid",
-                    gridTemplateColumns: `repeat(3, ${tileW}px)`,
+                    gridTemplateColumns: `repeat(${wallCols}, ${tileW}px)`,
                     gap: `${Math.max(8, Math.round(gridGap * 0.55))}px`,
                     padding: "16px",
                     borderRadius: "16px",
@@ -2172,6 +2389,8 @@ export const Presets3DView: React.FC = () => {
                 >
                   {tiles.map((tile, idx) => {
                     const isHovered = hoveredTileIdx === idx;
+                    const tileMedia = getSlotPreview(idx, `Iso Tile ${idx + 1}`);
+                    const hasTilePreview = Boolean(tileMedia.url);
                     return (
                       <div
                         key={`iso-tile-${idx}`}
@@ -2184,7 +2403,7 @@ export const Presets3DView: React.FC = () => {
                           overflow: "hidden",
                           cursor: "pointer",
                           position: "relative",
-                          background: selectedPreviewUrl ? "#FFFFFF" : tile.color,
+                          background: hasTilePreview ? "#FFFFFF" : tile.color,
                           transform: isHovered
                             ? `translate3d(${wallDirection === "left" ? -Math.round(hoverLift * 0.25) : Math.round(hoverLift * 0.25)}px, ${-Math.round(hoverLift * 0.8)}px, 0) scale(1.04)`
                             : "translate3d(0, 0, 0) scale(1)",
@@ -2195,10 +2414,10 @@ export const Presets3DView: React.FC = () => {
                           border: "1px solid rgba(255, 255, 255, 0.25)",
                         }}
                       >
-                        {selectedPreviewUrl ? (
+                        {hasTilePreview && tileMedia.url ? (
                           <img
-                            src={selectedPreviewUrl}
-                            alt={selectedNode?.name || `Iso Tile ${idx + 1}`}
+                            src={tileMedia.url}
+                            alt={tileMedia.title}
                             style={{
                               width: "100%",
                               height: "100%",
@@ -2333,46 +2552,25 @@ export const Presets3DView: React.FC = () => {
             )}
 
             {presetType === "card-deck" && (
-              <>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    triggerDeckStep("prev");
-                  }}
-                  style={{
-                    background: "rgba(15, 23, 42, 0.75)",
-                    color: "#FFFFFF",
-                    border: "1px solid rgba(255, 255, 255, 0.2)",
-                    borderRadius: "4px",
-                    padding: "3px 8px",
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    backdropFilter: "blur(6px)",
-                  }}
-                >
-                  ← Prev
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    triggerDeckStep("next");
-                  }}
-                  style={{
-                    background: "rgba(15, 23, 42, 0.75)",
-                    color: "#FFFFFF",
-                    border: "1px solid rgba(255, 255, 255, 0.2)",
-                    borderRadius: "4px",
-                    padding: "3px 8px",
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    backdropFilter: "blur(6px)",
-                  }}
-                >
-                  Next ↺
-                </button>
-              </>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerDeckStep("left");
+                }}
+                style={{
+                  background: "rgba(15, 23, 42, 0.75)",
+                  color: "#FFFFFF",
+                  border: "1px solid rgba(255, 255, 255, 0.2)",
+                  borderRadius: "4px",
+                  padding: "3px 8px",
+                  fontSize: "10px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  backdropFilter: "blur(6px)",
+                }}
+              >
+                Next ↺
+              </button>
             )}
           </div>
         </div>

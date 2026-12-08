@@ -23,6 +23,8 @@ export interface Preset3DOptions {
   nodeId?: string;
   backNodeId?: string;
   backStyle?: "custom" | "clean" | "credit-card";
+  cardNodeIds?: string[];
+  unpackContainerChildren?: boolean;
   tiltDirection?: "left" | "right" | "forward" | "center";
   tiltAngle?: number;
   trigger?: "hover" | "click" | "auto";
@@ -72,7 +74,7 @@ export async function apply3DHoverTilt(
     const tiltAngle = options.tiltAngle ?? 8;
     const direction = options.tiltDirection ?? "left";
     const duration = options.duration ?? 0.35;
-    const cornerRadius = (sourceNode as any).cornerRadius || 16;
+    const cornerRadius = typeof (sourceNode as any).cornerRadius === "number" ? (sourceNode as any).cornerRadius : 16;
 
     // Outer variant size with safety padding so 3D tilted edges never clip
     const padding = 44;
@@ -329,16 +331,14 @@ export async function apply3DCardFlip(
       details.push("Created sample card on canvas for 3D Flip preset");
     }
 
-    // Resolve optional custom back frame (from explicit backNodeId or 2nd canvas selection)
-    let customBackNode: FrameNode | ComponentNode | null = null;
+    // Resolve optional custom back node (from explicit backNodeId or 2nd canvas selection)
+    let customBackNode: SceneNode | null = null;
     if (options.backNodeId && options.backNodeId !== sourceNode.id) {
       customBackNode = await resolveTargetNode(options.backNodeId);
     } else if (!options.backNodeId && figma.currentPage.selection.length >= 2) {
       const second = figma.currentPage.selection[1];
-      if (second && second.id !== sourceNode.id) {
-        if (second.type === "FRAME" || second.type === "COMPONENT") {
-          customBackNode = second as any;
-        }
+      if (second && second.id !== sourceNode.id && isPresetCardNode(second)) {
+        customBackNode = second;
       }
     }
 
@@ -1012,7 +1012,8 @@ export async function apply3DCoverflow(
       options.nodeId,
       N,
       details,
-      "3D Coverflow"
+      "3D Coverflow",
+      options
     );
     const cardBaseW = sampleCards[0]?.width || 280;
     const cardBaseH = sampleCards[0]?.height || 180;
@@ -1029,8 +1030,9 @@ export async function apply3DCoverflow(
 
     const firstCard = sampleCards[0]!;
     const parent = getSafeCanvasParent(firstCard);
-    const baseX = firstCard.x;
-    const baseY = firstCard.y + cardBaseH + 80;
+    const anchor = getSafeCanvasAnchor(firstCard, parent);
+    const baseX = anchor.x;
+    const baseY = anchor.y + Math.max(cardBaseH, anchor.height) + 80;
 
     const variants: ComponentNode[] = [];
     const wingTargets: Array<{ variantIdx: number; cardNode: SceneNode; targetIdx: number; offset: number }> = [];
@@ -1060,7 +1062,7 @@ export async function apply3DCoverflow(
         const cosR = Math.cos(rotRad);
         const sinR = Math.sin(rotRad);
 
-        const cardClone = (sampleCards[i] as any).clone() as SceneNode;
+        const cardClone = cloneCardNode(sampleCards[i]!);
         cardClone.name = `Card ${i + 1}`;
         if ("rescale" in cardClone && Math.abs(scale - 1) > 0.01) {
           (cardClone as any).rescale(scale);
@@ -1270,7 +1272,8 @@ export async function apply3DCardDeck(
       options.nodeId,
       N,
       details,
-      "3D Card Deck"
+      "3D Card Deck",
+      options
     );
     const cardBaseW = sampleCards[0]?.width || 300;
     const cardBaseH = sampleCards[0]?.height || 200;
@@ -1286,8 +1289,9 @@ export async function apply3DCardDeck(
 
     const firstCard = sampleCards[0]!;
     const parent = getSafeCanvasParent(firstCard);
-    const baseX = firstCard.x;
-    const baseY = firstCard.y + cardBaseH + 80;
+    const anchor = getSafeCanvasAnchor(firstCard, parent);
+    const baseX = anchor.x;
+    const baseY = anchor.y + Math.max(cardBaseH, anchor.height) + 80;
 
     // Helper to place all 4 deck cards into a Component state cleanly
     const placeCard = (
@@ -1332,9 +1336,9 @@ export async function apply3DCardDeck(
     };
 
     const topVariants: ComponentNode[] = [];
-    const dealVariants: ComponentNode[] = [];
-    const recallVariants: ComponentNode[] = [];
-    const deckSwipeZones: Array<{ variantIdx: number; prevZone: RectangleNode; nextZone: RectangleNode }> = [];
+    const dealLeftVariants: ComponentNode[] = [];
+    const dealRightVariants: ComponentNode[] = [];
+    const deckSwipeZones: Array<{ variantIdx: number; leftZone: RectangleNode; rightZone: RectangleNode }> = [];
 
     const outOffset = Math.max(150, Math.round(cardBaseW * 0.96));
     const stepDuration = Math.max(0.16, Number((duration * 0.55).toFixed(2)));
@@ -1363,30 +1367,30 @@ export async function apply3DCardDeck(
         placeCard(variant, i, cxPos, cyPos, rotDeg, scale, Math.max(0.74, 1.0 - depth * 0.08), depth === 0);
       }
 
-      const prevZone = figma.createRectangle();
-      prevZone.name = `Deck Swipe Prev ${k}`;
-      prevZone.resize(Math.round(cardBaseW * 0.45), cardBaseH);
-      prevZone.x = Math.round(cx - cardBaseW / 2);
-      prevZone.y = Math.round(cy - cardBaseH / 2);
-      prevZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
-      variant.appendChild(prevZone);
+      const leftZone = figma.createRectangle();
+      leftZone.name = `Deck Swipe Left ${k}`;
+      leftZone.resize(Math.round(cardBaseW * 0.5), cardBaseH);
+      leftZone.x = Math.round(cx - cardBaseW / 2);
+      leftZone.y = Math.round(cy - cardBaseH / 2);
+      leftZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(leftZone);
 
-      const nextZone = figma.createRectangle();
-      nextZone.name = `Deck Swipe Next ${k}`;
-      nextZone.resize(Math.round(cardBaseW * 0.55), cardBaseH);
-      nextZone.x = Math.round(cx - cardBaseW * 0.05);
-      nextZone.y = Math.round(cy - cardBaseH / 2);
-      nextZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
-      variant.appendChild(nextZone);
+      const rightZone = figma.createRectangle();
+      rightZone.name = `Deck Swipe Right ${k}`;
+      rightZone.resize(Math.round(cardBaseW * 0.5), cardBaseH);
+      rightZone.x = Math.round(cx);
+      rightZone.y = Math.round(cy - cardBaseH / 2);
+      rightZone.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 }, opacity: 0.001 }];
+      variant.appendChild(rightZone);
 
-      deckSwipeZones.push({ variantIdx: k, prevZone, nextZone });
+      deckSwipeZones.push({ variantIdx: k, leftZone, rightZone });
       topVariants.push(variant);
     }
 
-    // 2. Forward Slide-Out Keyframes (Deal 1..4: top card slides wide LEFT while staying ON TOP so next card peeks out)
+    // 2. Left Peel-Out Keyframes (Deal Left 1..4: top card slides wide LEFT while staying ON TOP, then tucks behind)
     for (let k = 0; k < N; k++) {
       const variant = figma.createComponent();
-      variant.name = `State=Deal ${k + 1}`;
+      variant.name = `State=Deal Left ${k + 1}`;
       variant.resize(stageWidth, stageHeight);
       variant.x = baseX + k * (stageWidth + 32);
       variant.y = baseY + stageHeight + 32;
@@ -1411,13 +1415,13 @@ export async function apply3DCardDeck(
       }
       // Outgoing top card glides wide LEFT (-outOffset) on top before tucking behind!
       placeCard(variant, k, cx - outOffset, cy - 14, -13, 0.92, 0.94, true);
-      dealVariants.push(variant);
+      dealLeftVariants.push(variant);
     }
 
-    // 3. Reverse Pull-Out Keyframes (Recall 1..4: back card slides wide RIGHT before landing on TOP)
+    // 3. Right Peel-Out Keyframes (Deal Right 1..4: top card slides wide RIGHT while staying ON TOP, then tucks behind — strictly front-to-back)
     for (let k = 0; k < N; k++) {
       const variant = figma.createComponent();
-      variant.name = `State=Recall ${k + 1}`;
+      variant.name = `State=Deal Right ${k + 1}`;
       variant.resize(stageWidth, stageHeight);
       variant.x = baseX + k * (stageWidth + 32);
       variant.y = baseY + (stageHeight + 32) * 2;
@@ -1425,14 +1429,12 @@ export async function apply3DCardDeck(
       variant.cornerRadius = 24;
       variant.clipsContent = false;
 
-      const prevK = (k - 1 + N) % N;
-      // Incoming prevK stays at back z-order while clearing wide RIGHT (+outOffset), then lands on top in Top (k-1)
-      placeCard(variant, prevK, cx + outOffset, cy - 14, 13, 0.92, 0.94, true);
-
+      // Remaining cards advance smoothly one layer forward, with outgoing card k kept front-most & slid out RIGHT!
+      const nextK = (k + 1) % N;
       const order: Array<{ i: number; depth: number }> = [];
       for (let i = 0; i < N; i++) {
-        if (i === prevK) continue;
-        order.push({ i, depth: (i - k + N) % N });
+        if (i === k) continue;
+        order.push({ i, depth: (i - nextK + N) % N });
       }
       order.sort((a, b) => b.depth - a.depth);
       for (const { i, depth } of order) {
@@ -1442,14 +1444,16 @@ export async function apply3DCardDeck(
         const rotDeg = deckStyle === "fan" ? depth * 4.5 : 0;
         placeCard(variant, i, cxPos, cyPos, rotDeg, scale, Math.max(0.74, 1.0 - depth * 0.08), depth === 0);
       }
-      recallVariants.push(variant);
+      // Outgoing top card glides wide RIGHT (+outOffset) on top before tucking behind!
+      placeCard(variant, k, cx + outOffset, cy - 14, 13, 0.92, 0.94, true);
+      dealRightVariants.push(variant);
     }
 
     tempClones.forEach((n) => {
       try { n.remove(); } catch {}
     });
 
-    const allVariants = [...topVariants, ...dealVariants, ...recallVariants];
+    const allVariants = [...topVariants, ...dealLeftVariants, ...dealRightVariants];
     const compSet = figma.combineAsVariants(allVariants, parent);
     compSet.name = `3D Card Deck (${deckStyle === "fan" ? "Fan" : "Wallet"})`;
     compSet.x = baseX;
@@ -1459,11 +1463,11 @@ export async function apply3DCardDeck(
     compSet.paddingTop = 24;
     compSet.paddingBottom = 24;
 
-    // Chain Deal k -> Top (k+1) and Recall k -> Top (k-1) via ultra-fast AFTER_TIMEOUT so sliding never swaps in place!
+    // Chain BOTH Deal Left k -> Top (k+1) and Deal Right k -> Top (k+1) via ultra-fast AFTER_TIMEOUT (strictly front-to-back)
     for (let k = 0; k < N; k++) {
-      const dealV = dealVariants[k];
       const nextTopV = topVariants[(k + 1) % N];
-      if (dealV && nextTopV) {
+      for (const dealV of [dealLeftVariants[k], dealRightVariants[k]]) {
+        if (!dealV || !nextTopV) continue;
         try {
           await (dealV as any).setReactionsAsync([
             {
@@ -1480,32 +1484,12 @@ export async function apply3DCardDeck(
           ]);
         } catch {}
       }
-
-      const recallV = recallVariants[k];
-      const prevTopV = topVariants[(k - 1 + N) % N];
-      if (recallV && prevTopV) {
-        try {
-          await (recallV as any).setReactionsAsync([
-            {
-              trigger: { type: "AFTER_TIMEOUT", timeout: 0.01 },
-              actions: [
-                {
-                  type: "NODE",
-                  destinationId: prevTopV.id,
-                  navigation: "CHANGE_TO",
-                  transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_IN_AND_OUT" } },
-                },
-              ],
-            },
-          ]);
-        } catch {}
-      }
     }
 
     if (trigger === "auto") {
       for (let k = 0; k < N; k++) {
         const cur = topVariants[k];
-        const dealV = dealVariants[k];
+        const dealV = dealLeftVariants[k];
         if (!cur || !dealV) continue;
         try {
           await (cur as any).setReactionsAsync([
@@ -1526,17 +1510,18 @@ export async function apply3DCardDeck(
     }
 
     for (const sz of deckSwipeZones) {
-      const recallV = recallVariants[sz.variantIdx];
-      const dealV = dealVariants[sz.variantIdx];
+      const dealLeftV = dealLeftVariants[sz.variantIdx];
+      const dealRightV = dealRightVariants[sz.variantIdx];
 
-      if (recallV) {
-        const prevReactions: any[] = [
+      const wireZone = async (zone: RectangleNode, target: ComponentNode | undefined, label: string) => {
+        if (!target) return;
+        const reactions: any[] = [
           {
             trigger: { type: "ON_DRAG" },
             actions: [
               {
                 type: "NODE",
-                destinationId: recallV.id,
+                destinationId: target.id,
                 navigation: "CHANGE_TO",
                 transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
               },
@@ -1544,12 +1529,12 @@ export async function apply3DCardDeck(
           },
         ];
         if (trigger !== "auto") {
-          prevReactions.push({
+          reactions.push({
             trigger: { type: "ON_CLICK" },
             actions: [
               {
                 type: "NODE",
-                destinationId: recallV.id,
+                destinationId: target.id,
                 navigation: "CHANGE_TO",
                 transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
               },
@@ -1557,45 +1542,14 @@ export async function apply3DCardDeck(
           });
         }
         try {
-          await (sz.prevZone as any).setReactionsAsync(prevReactions);
+          await (zone as any).setReactionsAsync(reactions);
         } catch (err) {
-          console.warn("[3D Presets] Card Deck Prev zone warning:", err);
+          console.warn(`[3D Presets] Card Deck ${label} zone warning:`, err);
         }
-      }
+      };
 
-      if (dealV) {
-        const nextReactions: any[] = [
-          {
-            trigger: { type: "ON_DRAG" },
-            actions: [
-              {
-                type: "NODE",
-                destinationId: dealV.id,
-                navigation: "CHANGE_TO",
-                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
-              },
-            ],
-          },
-        ];
-        if (trigger !== "auto") {
-          nextReactions.push({
-            trigger: { type: "ON_CLICK" },
-            actions: [
-              {
-                type: "NODE",
-                destinationId: dealV.id,
-                navigation: "CHANGE_TO",
-                transition: { type: "SMART_ANIMATE", duration: stepDuration, easing: { type: "EASE_OUT" } },
-              },
-            ],
-          });
-        }
-        try {
-          await (sz.nextZone as any).setReactionsAsync(nextReactions);
-        } catch (err) {
-          console.warn("[3D Presets] Card Deck Next zone warning:", err);
-        }
-      }
+      await wireZone(sz.leftZone, dealLeftV, "Left");
+      await wireZone(sz.rightZone, dealRightV, "Right");
     }
 
     const liveInstance = topVariants[0]!.createInstance();
@@ -1604,8 +1558,8 @@ export async function apply3DCardDeck(
       "🎮 3D Card Deck Playground",
       `3D ${deckStyle.toUpperCase()} DECK`,
       trigger === "auto"
-        ? "Auto-deals cards out & behind + drag left/right to browse manually"
-        : "Drag OR click left/right side to peel card smoothly off the deck",
+        ? "Auto-deals front card to back + drag either side to deal front-to-back"
+        : "Drag OR click either side to deal the front card smoothly to the back",
       "3D Card Deck — Interactive",
       compSet,
       liveInstance,
@@ -1614,11 +1568,11 @@ export async function apply3DCardDeck(
       stageHeight + 110
     );
 
-    details.push(`Created ${N}-card ${deckStyle === "fan" ? "Fanned Hand" : "Vertical Wallet"} 2-phase slide deck`);
+    details.push(`Created ${N}-card ${deckStyle === "fan" ? "Fanned Hand" : "Vertical Wallet"} one-way front-to-back deck`);
     details.push(
       trigger === "auto"
-        ? `Wired 1.2s continuous slide-out deal loop + bidirectional ON_DRAG`
-        : `Wired bidirectional ON_DRAG + ON_CLICK peel-out & tuck-back (${duration}s)`
+        ? `Wired 1.2s continuous front-to-back deal loop + one-way ON_DRAG`
+        : `Wired one-way front-to-back ON_DRAG + ON_CLICK peel-out & tuck-back (${duration}s)`
     );
 
     return {
@@ -1824,12 +1778,25 @@ export async function apply3DIsometricWall(
 
   try {
     const sel = figma.currentPage.selection;
-    const count = sel.length >= 2 && sel.length <= 4 ? 4 : 6;
+    let sourceCount = options.cardNodeIds?.length || sel.length;
+    if (options.unpackContainerChildren && sourceCount <= 1) {
+      const containerNode = options.nodeId
+        ? await figma.getNodeByIdAsync(options.nodeId)
+        : sel[0];
+      if (containerNode && "children" in containerNode && Array.isArray((containerNode as any).children)) {
+        const childCount = ((containerNode as any).children as readonly SceneNode[]).filter(
+          (c) => c.visible !== false && isPresetCardNode(c) && c.width >= 8 && c.height >= 8
+        ).length;
+        if (childCount >= 2) sourceCount = childCount;
+      }
+    }
+    const count = sourceCount >= 2 && sourceCount <= 4 ? 4 : 6;
     const { cards: sampleCards, tempClones } = await collectDeckCardsWithCleanup(
       options.nodeId,
       count,
       details,
-      "Isometric Wall"
+      "Isometric Wall",
+      options
     );
     const cardBaseW = sampleCards[0]?.width || 240;
     const cardBaseH = sampleCards[0]?.height || 160;
@@ -1845,8 +1812,9 @@ export async function apply3DIsometricWall(
 
     const firstCard = sampleCards[0]!;
     const parent = getSafeCanvasParent(firstCard);
-    const baseX = firstCard.x;
-    const baseY = firstCard.y + cardBaseH + 80;
+    const anchor = getSafeCanvasAnchor(firstCard, parent);
+    const baseX = anchor.x;
+    const baseY = anchor.y + Math.max(cardBaseH, anchor.height) + 80;
 
     // Build an Interactive Hover-Pop Tile ComponentSet for the first card (or per card!)
     const tileVariantsSets: ComponentSetNode[] = [];
@@ -2122,30 +2090,78 @@ export async function apply3DPreset(
 // ─── Shared Deck & Playground Helpers ────────────────────────
 
 function getSafeCanvasParent(node: SceneNode): BaseNode & ChildrenMixin {
-  const raw = node.parent;
-  if (raw && (raw.type === "PAGE" || raw.type === "SECTION" || raw.type === "FRAME")) {
-    return raw as any;
+  let curr: BaseNode | null = node.parent;
+  while (curr && curr.type !== "PAGE" && curr.type !== "SECTION") {
+    curr = curr.parent;
+  }
+  if (curr && (curr.type === "PAGE" || curr.type === "SECTION")) {
+    return curr as BaseNode & ChildrenMixin;
   }
   return figma.currentPage;
+}
+
+function getSafeCanvasAnchor(
+  node: SceneNode,
+  safeParent: BaseNode & ChildrenMixin
+): { x: number; y: number; height: number } {
+  let curr: BaseNode | null = node;
+  while (curr && curr.parent && curr.parent !== safeParent && curr.parent.type !== "PAGE") {
+    curr = curr.parent;
+  }
+  const target = (curr && "x" in curr ? curr : node) as SceneNode;
+  return { x: target.x, y: target.y, height: target.height || 0 };
 }
 
 async function collectDeckCardsWithCleanup(
   nodeId: string | undefined,
   targetCount: number,
   details: string[],
-  label: string
+  label: string,
+  options?: Preset3DOptions
 ): Promise<{ cards: SceneNode[]; tempClones: SceneNode[] }> {
   const sel = figma.currentPage.selection;
   const cards: SceneNode[] = [];
   const tempClones: SceneNode[] = [];
 
-  if (sel.length >= 2) {
-    const picked = [...sel].slice(0, targetCount);
+  // Option A / Explicit card list: use explicitly provided cardNodeIds (>= 2 distinct cards)
+  if (options?.cardNodeIds && options.cardNodeIds.length >= 2) {
+    for (const cid of options.cardNodeIds.slice(0, targetCount)) {
+      const found = await figma.getNodeByIdAsync(cid);
+      if (isPresetCardNode(found)) {
+        cards.push(found);
+      }
+    }
+    if (cards.length > 0) {
+      details.push(`Using ${cards.length} selected cards/items for ${label}`);
+    }
+  }
+
+  // Option A fallback: live canvas multi-selection (>= 2 items) when not explicitly unpacking a single container
+  if (cards.length === 0 && sel.length >= 2) {
+    const picked = [...sel].filter((item) => isPresetCardNode(item)).slice(0, targetCount);
     for (const item of picked) {
       cards.push(item);
     }
-    details.push(`Using ${picked.length} selected cards for ${label}`);
-  } else {
+    if (cards.length > 0) {
+      details.push(`Using ${picked.length} selected cards for ${label}`);
+    }
+  }
+
+  // Option B: Unpack visual children inside selected container Frame / Group / Section
+  if (cards.length === 0 && options?.unpackContainerChildren) {
+    const containerNode = nodeId ? await figma.getNodeByIdAsync(nodeId) : sel[0];
+    if (containerNode && "children" in containerNode && Array.isArray((containerNode as any).children)) {
+      const children = ((containerNode as any).children as readonly SceneNode[])
+        .filter((c) => c.visible !== false && isPresetCardNode(c) && c.width >= 8 && c.height >= 8)
+        .slice(0, targetCount);
+      if (children.length >= 2) {
+        cards.push(...children);
+        details.push(`Extracted ${children.length} inner items from "${containerNode.name}" for ${label}`);
+      }
+    }
+  }
+
+  if (cards.length === 0) {
     const single = await resolveTargetNode(nodeId);
     if (single) {
       cards.push(single);
@@ -2157,14 +2173,54 @@ async function collectDeckCardsWithCleanup(
     }
   }
 
+  const baseW = cards[0]!.width || 280;
+  const baseH = cards[0]!.height || 180;
+  const baseCornerRaw = "cornerRadius" in cards[0]! ? (cards[0]! as any).cornerRadius : undefined;
+  const baseCorner = typeof baseCornerRaw === "number" ? baseCornerRaw : cards[0]!.type === "RECTANGLE" ? 0 : 12;
+
+  // Normalize any cards with different dimensions to match card 1's slot dimensions
+  const normalized: SceneNode[] = [cards[0]!];
+  for (let i = 1; i < cards.length; i++) {
+    const card = cards[i]!;
+    if (Math.abs(card.width - baseW) <= 2 && Math.abs(card.height - baseH) <= 2) {
+      normalized.push(card);
+    } else {
+      const wrapper = figma.createFrame();
+      wrapper.name = card.name;
+      wrapper.resize(baseW, baseH);
+      wrapper.clipsContent = true;
+      wrapper.fills = [];
+      wrapper.cornerRadius = baseCorner;
+      const inner = cloneCardNode(card);
+      const isSingleVisual =
+        card.type === "RECTANGLE" ||
+        card.type === "ELLIPSE" ||
+        card.type === "POLYGON" ||
+        card.type === "STAR" ||
+        card.type === "VECTOR" ||
+        card.type === "BOOLEAN_OPERATION";
+      const fitScale = isSingleVisual
+        ? Math.max(baseW / (inner.width || 1), baseH / (inner.height || 1))
+        : Math.min(baseW / (inner.width || 1), baseH / (inner.height || 1));
+      if ("rescale" in inner && Math.abs(fitScale - 1) > 0.01) {
+        (inner as any).rescale(fitScale);
+      }
+      inner.x = Math.round((baseW - inner.width) / 2);
+      inner.y = Math.round((baseH - inner.height) / 2);
+      wrapper.appendChild(inner);
+      tempClones.push(wrapper);
+      normalized.push(wrapper);
+    }
+  }
+
   let idx = 0;
-  while (cards.length < targetCount) {
-    const clone = (cards[idx % cards.length] as any).clone() as SceneNode;
-    cards.push(clone);
+  while (normalized.length < targetCount) {
+    const clone = cloneCardNode(normalized[idx % normalized.length]!);
+    normalized.push(clone);
     tempClones.push(clone);
     idx++;
   }
-  return { cards: cards.slice(0, targetCount), tempClones };
+  return { cards: normalized.slice(0, targetCount), tempClones };
 }
 
 async function createPresetPlayground(
@@ -2366,7 +2422,7 @@ function createSpecularSheen(
 }
 
 function buildCustomBackSurface(
-  backSource: FrameNode | ComponentNode,
+  backSource: SceneNode,
   cardWidth: number,
   cardHeight: number,
   cornerRadius: number
@@ -2380,13 +2436,13 @@ function buildCustomBackSurface(
       : cornerRadius;
   container.clipsContent = true;
 
-  if (backSource.fills && Array.isArray(backSource.fills)) {
-    container.fills = JSON.parse(JSON.stringify(backSource.fills));
+  if ("fills" in backSource && Array.isArray((backSource as any).fills)) {
+    container.fills = JSON.parse(JSON.stringify((backSource as any).fills));
   } else {
     container.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.1, b: 0.16 } }];
   }
 
-  const clone = (backSource as any).clone() as SceneNode;
+  const clone = cloneCardNode(backSource);
   if (
     "rescale" in clone &&
     (Math.abs(clone.width - cardWidth) > 2 || Math.abs(clone.height - cardHeight) > 2)
@@ -2404,7 +2460,7 @@ async function buildCleanBackFace(
   cardWidth: number,
   cardHeight: number,
   cornerRadius: number,
-  frontSource: FrameNode | ComponentNode
+  frontSource: SceneNode
 ): Promise<FrameNode> {
   const backFrame = figma.createFrame();
   backFrame.name = "Clean Back Face";
@@ -2414,12 +2470,12 @@ async function buildCleanBackFace(
 
   // Match subtle card styling or clean dark slate fallback
   let isLightBg = false;
-  if (frontSource.fills && Array.isArray(frontSource.fills) && frontSource.fills.length > 0) {
-    const firstFill = frontSource.fills[0] as any;
+  if ("fills" in frontSource && Array.isArray((frontSource as any).fills) && (frontSource as any).fills.length > 0) {
+    const firstFill = (frontSource as any).fills[0] as any;
     if (firstFill?.type === "SOLID" && firstFill.color) {
       const lum = 0.299 * firstFill.color.r + 0.587 * firstFill.color.g + 0.114 * firstFill.color.b;
       isLightBg = lum > 0.55;
-      backFrame.fills = JSON.parse(JSON.stringify(frontSource.fills));
+      backFrame.fills = JSON.parse(JSON.stringify((frontSource as any).fills));
     }
   }
 
@@ -2439,9 +2495,9 @@ async function buildCleanBackFace(
     ];
   }
 
-  if (frontSource.strokes && Array.isArray(frontSource.strokes)) {
-    backFrame.strokes = JSON.parse(JSON.stringify(frontSource.strokes));
-    if ("strokeWeight" in frontSource) {
+  if ("strokes" in frontSource && Array.isArray((frontSource as any).strokes)) {
+    backFrame.strokes = JSON.parse(JSON.stringify((frontSource as any).strokes));
+    if ("strokeWeight" in frontSource && typeof (frontSource as any).strokeWeight === "number") {
       backFrame.strokeWeight = (frontSource as any).strokeWeight;
     }
   } else {
@@ -2624,49 +2680,103 @@ async function buildCardBackFace(
   return backComponent;
 }
 
-async function resolveTargetNode(nodeId?: string): Promise<FrameNode | ComponentNode | null> {
+const PRESET_CONTAINER_TYPES = new Set([
+  "FRAME",
+  "COMPONENT",
+  "INSTANCE",
+  "GROUP",
+]);
+
+const PRESET_CARD_TYPES = new Set([
+  "FRAME",
+  "COMPONENT",
+  "INSTANCE",
+  "GROUP",
+  "RECTANGLE",
+  "ELLIPSE",
+  "POLYGON",
+  "STAR",
+  "VECTOR",
+  "BOOLEAN_OPERATION",
+]);
+
+function isPresetCardNode(node: BaseNode | null | undefined): node is SceneNode {
+  return Boolean(node && PRESET_CARD_TYPES.has(node.type));
+}
+
+function cloneCardNode(node: SceneNode): SceneNode {
+  return node.type === "COMPONENT"
+    ? (node as ComponentNode).createInstance()
+    : (node as any).clone();
+}
+
+async function resolveTargetNode(nodeId?: string): Promise<SceneNode | null> {
   if (nodeId) {
     const node = await figma.getNodeByIdAsync(nodeId);
-    if (node && (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE")) {
-      return node as any;
+    if (isPresetCardNode(node)) {
+      return node;
     }
   }
 
   const selection = figma.currentPage.selection;
   const first = selection[0];
   if (first) {
-    if (first.type === "FRAME" || first.type === "COMPONENT" || first.type === "INSTANCE") {
-      return first as any;
+    if (PRESET_CONTAINER_TYPES.has(first.type)) {
+      return first;
     }
-    let curr: any = first.parent;
-    while (curr && curr.type !== "PAGE") {
-      if (curr.type === "FRAME" || curr.type === "COMPONENT" || curr.type === "INSTANCE") {
-        return curr;
+    let curr: BaseNode | null = first.parent;
+    while (curr && curr.type !== "PAGE" && curr.type !== "DOCUMENT") {
+      if (PRESET_CONTAINER_TYPES.has(curr.type)) {
+        return curr as SceneNode;
       }
       curr = curr.parent;
+    }
+    if (isPresetCardNode(first)) {
+      return first;
     }
   }
 
   return null;
 }
 
-function cloneVisuals(source: FrameNode | ComponentNode, target: FrameNode | ComponentNode) {
-  target.cornerRadius = (source as any).cornerRadius || 16;
-  target.clipsContent = (source as any).clipsContent || false;
+function cloneVisuals(source: SceneNode, target: FrameNode | ComponentNode) {
+  const rawRadius = "cornerRadius" in source ? (source as any).cornerRadius : undefined;
+  if (typeof rawRadius === "number") {
+    target.cornerRadius = rawRadius;
+  } else if ("topLeftRadius" in source && typeof (source as any).topLeftRadius === "number") {
+    target.topLeftRadius = (source as any).topLeftRadius;
+    target.topRightRadius = (source as any).topRightRadius ?? 0;
+    target.bottomLeftRadius = (source as any).bottomLeftRadius ?? 0;
+    target.bottomRightRadius = (source as any).bottomRightRadius ?? 0;
+  } else {
+    target.cornerRadius = source.type === "RECTANGLE" ? 0 : 16;
+  }
+  target.clipsContent = "clipsContent" in source ? Boolean((source as any).clipsContent) : true;
 
-  if (source.fills && Array.isArray(source.fills)) {
-    target.fills = JSON.parse(JSON.stringify(source.fills));
+  if (source.type === "GROUP" || (!("children" in source) && source.type !== "RECTANGLE")) {
+    target.fills = [];
+    const clonedNode = cloneCardNode(source);
+    clonedNode.x = 0;
+    clonedNode.y = 0;
+    target.appendChild(clonedNode);
+    return;
   }
-  if (source.strokes && Array.isArray(source.strokes)) {
-    target.strokes = JSON.parse(JSON.stringify(source.strokes));
+
+  if ("fills" in source && Array.isArray((source as any).fills)) {
+    target.fills = JSON.parse(JSON.stringify((source as any).fills));
   }
-  if ("strokeWeight" in source) {
+  if ("strokes" in source && Array.isArray((source as any).strokes)) {
+    target.strokes = JSON.parse(JSON.stringify((source as any).strokes));
+  }
+  if ("strokeWeight" in source && typeof (source as any).strokeWeight === "number") {
     target.strokeWeight = (source as any).strokeWeight;
   }
 
-  for (const child of source.children) {
-    const clonedChild = child.clone();
-    target.appendChild(clonedChild);
+  if ("children" in source && Array.isArray((source as any).children)) {
+    for (const child of (source as any).children as readonly SceneNode[]) {
+      const clonedChild = cloneCardNode(child);
+      target.appendChild(clonedChild);
+    }
   }
 }
 

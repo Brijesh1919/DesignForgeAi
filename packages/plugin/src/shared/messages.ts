@@ -196,6 +196,14 @@ export type UIToPluginMessage =
       };
     }
   | {
+      type: "EXPORT_CHILD_PREVIEWS";
+      payload: {
+        requestId?: string;
+        nodeId: string;
+        maxCount?: number;
+      };
+    }
+  | {
       type: "EXECUTE_APPLY_3D_PRESET";
       payload: {
         requestId?: string;
@@ -211,6 +219,8 @@ export type UIToPluginMessage =
         options?: {
           backNodeId?: string;
           backStyle?: "custom" | "clean" | "credit-card";
+          cardNodeIds?: string[];
+          unpackContainerChildren?: boolean;
           tiltDirection?: "left" | "right" | "forward" | "center";
           tiltAngle?: number;
           trigger?: "hover" | "click" | "auto";
@@ -313,6 +323,28 @@ export type PluginToUIMessage =
           layoutSizingHorizontal?: string;
           layoutSizingVertical?: string;
           childrenCount: number;
+          previewDataUrl?: string;
+          children?: Array<{
+            id: string;
+            name: string;
+            type: string;
+            width: number;
+            height: number;
+          }>;
+        }>;
+      };
+    }
+  | {
+      type: "CHILD_PREVIEWS_RESULT";
+      payload: {
+        requestId?: string;
+        parentId: string;
+        items: Array<{
+          id: string;
+          name: string;
+          type: string;
+          width: number;
+          height: number;
           previewDataUrl?: string;
         }>;
       };

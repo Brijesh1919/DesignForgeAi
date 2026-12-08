@@ -173,6 +173,10 @@ figma.ui.onmessage = async (msg: UIToPluginMessage) => {
       await handleExportNodePreview(msg.payload);
       break;
 
+    case "EXPORT_CHILD_PREVIEWS":
+      await handleExportChildPreviews(msg.payload);
+      break;
+
     case "EXECUTE_EVAL_SCRIPT":
       await handleEvalScript(msg.payload);
       break;
@@ -211,11 +215,12 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
     }
     collectAllFrames(figma.currentPage);
 
-    // If user clicked inside a frame/card (e.g. on text, vector, or rectangle),
-    // resolve to its top-level container (Frame, Component, Instance, Group)
+    // If user clicked a single sub-layer inside a frame/card (e.g. on text, vector, or rectangle),
+    // resolve to its top-level container (Frame, Component, Instance, Group), while preserving multi-select!
     const isContainerType = (t: string) => t === "FRAME" || t === "COMPONENT" || t === "INSTANCE" || t === "COMPONENT_SET" || t === "GROUP";
-    if (selection.length > 0 && !isContainerType(selection[0].type)) {
-      let curr: any = selection[0];
+    const firstSel = selection[0];
+    if (selection.length === 1 && firstSel && !isContainerType(firstSel.type)) {
+      let curr: any = firstSel;
       while (curr && curr.parent && curr.parent.type !== "PAGE") {
         if (curr.parent.type === "SECTION" && isContainerType(curr.type)) break;
         curr = curr.parent;
@@ -379,13 +384,25 @@ async function handleGetCanvasSelection(requestId?: string, customMaxDepth = 10,
           }
         }
 
-        // Export second selected node preview (e.g., for 2-frame 3D Card Flip back face)
+        // Export second selected node preview (e.g., for 2-frame 3D Card Flip back face or multi-select cards)
         const secondNode = selection[1];
         if (secondNode) {
           secondaryPreviewUrl = await exportNodeToPngDataUrl(secondNode, 1024);
           if (nodes[1] && secondaryPreviewUrl) {
             nodes[1].previewDataUrl = secondaryPreviewUrl;
           }
+        }
+
+        // Export remaining multi-selected nodes (3..6) for 3D Coverflow / Card Deck / Isometric Wall previews
+        for (let idx = 2; idx < Math.min(selection.length, 6); idx++) {
+          const extraNode = selection[idx];
+          if (!extraNode) continue;
+          try {
+            const extraPreview = await exportNodeToPngDataUrl(extraNode, 512);
+            if (nodes[idx] && extraPreview) {
+              nodes[idx].previewDataUrl = extraPreview;
+            }
+          } catch {}
         }
       } catch (exportErr) {
         console.warn("[Controller] Failed to export preview thumbnail:", exportErr);
@@ -466,6 +483,80 @@ async function handleExportNodePreview(payload: { requestId?: string; nodeId?: s
     });
   } catch (err) {
     console.warn("[Controller] handleExportNodePreview warning:", err);
+  }
+}
+
+async function handleExportChildPreviews(
+  payload: { requestId?: string; nodeId?: string; maxCount?: number } = {}
+): Promise<void> {
+  try {
+    if (!payload.nodeId) return;
+    const parent = (await figma.getNodeByIdAsync(payload.nodeId)) as SceneNode | null;
+    if (!parent || !("children" in parent) || !Array.isArray((parent as any).children)) {
+      figma.ui.postMessage({
+        type: "CHILD_PREVIEWS_RESULT",
+        payload: { requestId: payload.requestId, parentId: payload.nodeId, items: [] },
+      });
+      return;
+    }
+
+    const validChildTypes = new Set([
+      "FRAME",
+      "COMPONENT",
+      "INSTANCE",
+      "GROUP",
+      "RECTANGLE",
+      "ELLIPSE",
+      "POLYGON",
+      "STAR",
+      "VECTOR",
+      "BOOLEAN_OPERATION",
+    ]);
+    const maxCount = Math.max(2, Math.min(8, payload.maxCount ?? 6));
+    const candidates = ((parent as any).children as readonly SceneNode[])
+      .filter(
+        (c) =>
+          c.visible !== false &&
+          validChildTypes.has(c.type) &&
+          c.width >= 8 &&
+          c.height >= 8
+      )
+      .slice(0, maxCount);
+
+    const items: Array<{
+      id: string;
+      name: string;
+      type: string;
+      width: number;
+      height: number;
+      previewDataUrl?: string;
+    }> = [];
+
+    for (const child of candidates) {
+      let previewDataUrl: string | undefined;
+      try {
+        previewDataUrl = await exportNodeToPngDataUrl(child, 512);
+      } catch {}
+      items.push({
+        id: String(child.id),
+        name: String(child.name || ""),
+        type: String(child.type),
+        width: Math.round(child.width),
+        height: Math.round(child.height),
+        previewDataUrl,
+      });
+    }
+
+    figma.ui.postMessage({
+      type: "CHILD_PREVIEWS_RESULT",
+      payload: {
+        requestId: payload.requestId,
+        parentId: payload.nodeId,
+        items,
+      },
+    });
+  } catch (err) {
+    console.warn("[Controller] handleExportChildPreviews warning:", err);
   }
 }
 
