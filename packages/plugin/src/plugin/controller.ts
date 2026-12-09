@@ -2908,10 +2908,36 @@ async function handleCreateCarouselComponent(payload: any = {}): Promise<void> {
 
 async function handleEvalScript(payload: any = {}): Promise<void> {
   const requestId = payload.requestId;
+  const createdClones: SceneNode[] = [];
+  const originalSelection = [...figma.currentPage.selection];
+
   try {
+    if (payload.duplicateFirst && originalSelection.length > 0) {
+      let nextX = Math.max(...originalSelection.map((n) => n.x + n.width)) + 60;
+      for (const node of originalSelection) {
+        if (typeof node.clone === "function") {
+          const cloned = node.clone();
+          if (node.parent && "appendChild" in node.parent) {
+            (node.parent as ChildrenMixin).appendChild(cloned);
+          }
+          cloned.name = `${node.name} — Copilot`;
+          cloned.x = nextX;
+          cloned.y = node.y;
+          nextX += cloned.width + 40;
+          createdClones.push(cloned);
+        }
+      }
+      if (createdClones.length > 0) {
+        figma.currentPage.selection = createdClones;
+        figma.viewport.scrollAndZoomIntoView(createdClones);
+      }
+    }
+
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const fn = new AsyncFunction("figma", payload.code);
     const result = await fn(figma);
+    figma.commitUndo();
+
     figma.ui.postMessage({
       type: "EVAL_SCRIPT_RESULT",
       payload: {
@@ -2921,6 +2947,18 @@ async function handleEvalScript(payload: any = {}): Promise<void> {
       },
     });
   } catch (err: any) {
+    // Clean up orphaned clones if execution failed before succeeding
+    for (const clone of createdClones) {
+      try {
+        if (!clone.removed) clone.remove();
+      } catch {}
+    }
+    if (createdClones.length > 0) {
+      try {
+        figma.currentPage.selection = originalSelection;
+      } catch {}
+    }
+
     console.error("[Controller] handleEvalScript error:", err);
     figma.ui.postMessage({
       type: "EVAL_SCRIPT_RESULT",

@@ -333,6 +333,7 @@ function convertNode(
   let itemSpacing = 0;
   let alignment: Alignment = "TOP_LEFT";
 
+  let forcedMultiRowWrap = false;
   let useNestedGridRows = false;
   let effectiveJc = l.justifyContent;
 

@@ -19,6 +19,7 @@ import { Presets3DView } from "./components/Presets3DView";
 import { Mockup3DView } from "./components/Mockup3DView";
 import { TokensView } from "./components/TokensView";
 import { FeatureTabs } from "./components/FeatureTabs";
+import { DirectAiKeyBar } from "./components/DirectAiKeyBar";
 import "./styles/theme.css";
 
 const ToastItem: React.FC<{ toast: any; onRemove: (id: string) => void }> = ({ toast, onRemove }) => {
@@ -110,7 +111,7 @@ export const App: React.FC = () => {
           display: "flex",
           flexDirection: "column",
           flex: 1,
-          height: "calc(100vh - 48px)",
+          minHeight: 0,
           overflow: "hidden",
         }}
       >
@@ -121,8 +122,8 @@ export const App: React.FC = () => {
               flexDirection: "column",
               gap: "12px",
               flex: 1,
-              height: "100%",
               minHeight: 0,
+              minWidth: 0,
             }}
           >
             {/* Input Mode Selector */}
@@ -133,7 +134,7 @@ export const App: React.FC = () => {
               style={{
                 flex: 1,
                 minHeight: 0,
-                height: "100%",
+                minWidth: 0,
                 overflowY: isStudioMode ? "hidden" : "auto",
                 overflowX: "hidden",
                 display: "flex",
@@ -141,10 +142,11 @@ export const App: React.FC = () => {
               }}
             >
               {inputMode === "screenshot" && !htmlContent && !cssContent ? (
-                <>
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <DirectAiKeyBar />
                   <UploadZone />
                   {selectedImage && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "12px" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
                       <button onClick={startAnalysis} className="btn btn--primary btn--full btn--lg">
                         ✨ Generate Design
                       </button>
@@ -153,7 +155,7 @@ export const App: React.FC = () => {
                       </button>
                     </div>
                   )}
-                </>
+                </div>
               ) : inputMode === "generate-ai" && !htmlContent && !cssContent ? (
                 <GenerateAIView />
               ) : inputMode === "website-url" && !htmlContent && !cssContent ? (

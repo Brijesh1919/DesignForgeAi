@@ -1,6 +1,11 @@
 import React from "react";
 import { useAppStore } from "../stores/appStore";
 import type { PluginSettings } from "../../shared/types";
+import {
+  PROVIDER_PRESETS,
+  normalizeProviderId,
+  type AiProviderId,
+} from "../utils/direct-ai-client";
 
 interface SettingsPanelProps {
   onSave: (settings: PluginSettings) => void;
@@ -8,6 +13,8 @@ interface SettingsPanelProps {
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSave }) => {
   const { settings, updateSetting, addToast } = useAppStore();
+  const activeProvider = normalizeProviderId(settings.aiProvider);
+  const preset = PROVIDER_PRESETS[activeProvider];
 
   const handleToggle = (key: keyof PluginSettings) => {
     if (typeof settings[key] === "boolean") {
@@ -20,6 +27,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSave }) => {
   const handleInputChange = (key: keyof PluginSettings, value: string) => {
     updateSetting(key, value);
     onSave({ ...settings, [key]: value });
+  };
+
+  const handleProviderChange = (nextProvider: AiProviderId) => {
+    const nextPreset = PROVIDER_PRESETS[nextProvider];
+    updateSetting("aiProvider", nextProvider);
+    updateSetting("geminiModel", nextPreset.defaultModel);
+    onSave({
+      ...settings,
+      aiProvider: nextProvider,
+      geminiModel: nextPreset.defaultModel,
+    });
   };
 
   const handleClearCache = async () => {
@@ -41,28 +59,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSave }) => {
   return (
     <div className="settings fade-in">
       <div className="settings__section">
-        <h4 className="settings__section-title">Backend Configuration</h4>
+        <h4 className="settings__section-title">AI &amp; Backend Configuration</h4>
         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-          <div>
-            <label className="label">Backend Server URL</label>
-            <input
-              type="text"
-              value={settings.backendUrl}
-              onChange={(e) => handleInputChange("backendUrl", e.target.value)}
-              placeholder="http://localhost:3001"
-              className="input"
-            />
-          </div>
           <div>
             <label className="label">AI Provider</label>
             <select
-              value={settings.aiProvider || "ollama"}
-              onChange={(e) => handleInputChange("aiProvider", e.target.value)}
+              value={activeProvider}
+              onChange={(e) => handleProviderChange(e.target.value as AiProviderId)}
               className="select"
             >
-              <option value="ollama">Ollama (Local)</option>
-              <option value="openrouter">OpenRouter (Cloud)</option>
+              {Object.values(PROVIDER_PRESETS).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
             </select>
+            <p style={{ fontSize: "11px", color: "var(--text-tertiary)", margin: "4px 0 0 0" }}>
+              {preset.helperText}
+            </p>
           </div>
           <div>
             <label className="label">AI Model Name</label>
@@ -70,18 +84,32 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSave }) => {
               type="text"
               value={settings.geminiModel}
               onChange={(e) => handleInputChange("geminiModel", e.target.value)}
-              placeholder="qwen2.5vl:3b"
+              placeholder={preset.defaultModel}
               className="input"
             />
           </div>
           <div>
-            <label className="label">OpenRouter API Key (Optional)</label>
+            <label className="label">
+              {preset.isDirect ? "Your API Key (Stored Locally in Figma)" : "API Key (Optional)"}
+            </label>
             <input
               type="password"
               value={settings.apiKey}
               onChange={(e) => handleInputChange("apiKey", e.target.value)}
-              placeholder="Leave blank to use server key"
+              placeholder={preset.keyPlaceholder}
               className="input input--mono"
+            />
+          </div>
+          <div>
+            <label className="label">
+              Backend Server URL {preset.isDirect ? "(Only needed for URL / Agent modes)" : ""}
+            </label>
+            <input
+              type="text"
+              value={settings.backendUrl}
+              onChange={(e) => handleInputChange("backendUrl", e.target.value)}
+              placeholder="http://localhost:3001"
+              className="input"
             />
           </div>
         </div>

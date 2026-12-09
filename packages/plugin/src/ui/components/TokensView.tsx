@@ -494,7 +494,9 @@ export const TokensView: React.FC = () => {
         display: "flex",
         flexDirection: "column",
         gap: "10px",
-        height: "100%",
+        flex: 1,
+        width: "100%",
+        minWidth: 0,
         minHeight: 0,
         overflow: "hidden",
       }}
@@ -588,9 +590,12 @@ export const TokensView: React.FC = () => {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "1.08fr 0.92fr",
+          gridTemplateColumns: "minmax(0, 1.08fr) minmax(0, 0.92fr)",
+          gridTemplateRows: "minmax(0, 1fr)",
           gap: "12px",
           flex: 1,
+          width: "100%",
+          minWidth: 0,
           minHeight: 0,
           overflow: "hidden",
         }}
@@ -604,6 +609,7 @@ export const TokensView: React.FC = () => {
             flexDirection: "column",
             height: "100%",
             minHeight: 0,
+            minWidth: 0,
             background: "var(--bg-secondary)",
             border: "1px solid var(--border-default)",
             borderRadius: "var(--radius-md)",
@@ -1299,6 +1305,8 @@ export const TokensView: React.FC = () => {
                 style={{
                   flex: 1,
                   minHeight: 0,
+                  minWidth: 0,
+                  width: "100%",
                   margin: 0,
                   padding: "10px",
                   borderRadius: "6px",
@@ -1327,6 +1335,7 @@ export const TokensView: React.FC = () => {
             flexDirection: "column",
             height: "100%",
             minHeight: 0,
+            minWidth: 0,
             background: "var(--bg-secondary)",
             border: "1px solid var(--border-default)",
             borderRadius: "var(--radius-md)",

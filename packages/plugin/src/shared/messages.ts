@@ -208,6 +208,7 @@ export type UIToPluginMessage =
       payload?: {
         requestId?: string;
         code?: string;
+        duplicateFirst?: boolean;
       };
     }
     | {

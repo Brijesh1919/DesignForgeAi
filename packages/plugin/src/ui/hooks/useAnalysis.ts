@@ -8,6 +8,84 @@ import { useCallback } from "react";
 import { useAppStore } from "../stores/appStore";
 import { useFigmaMessages } from "./useFigmaMessages";
 import { extractDesignFromHtmlCss } from "../utils/dom-extractor";
+import {
+  isDirectProvider,
+  generateHtmlFromScreenshotDirect,
+  generateHtmlFromPromptDirect,
+} from "../utils/direct-ai-client";
+import type { PluginSettings } from "../../shared/types";
+
+interface ImageInput {
+  base64: string;
+  width?: number;
+  height?: number;
+}
+
+function buildBackendHeaders(settings: PluginSettings, includeDebug: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (settings.apiKey) {
+    headers["X-API-Key"] = settings.apiKey;
+  }
+  if (settings.geminiModel) {
+    const isOllama = settings.aiProvider === "ollama";
+    const isCloudModel = settings.geminiModel.includes("/");
+    if (!(isOllama && isCloudModel) && !(!isOllama && !isCloudModel)) {
+      headers["X-Gemini-Model"] = settings.geminiModel;
+    }
+  }
+  if (settings.aiProvider) {
+    headers["X-AI-Provider"] = settings.aiProvider;
+  }
+  if (includeDebug) {
+    headers["X-Debug-Mode"] = settings.debugMode ? "true" : "false";
+  }
+  return headers;
+}
+
+async function fetchScreenshotHtmlCss(
+  selectedImage: ImageInput,
+  settings: PluginSettings,
+  includeDebug: boolean
+): Promise<{ html: string; css: string; debug?: any }> {
+  if (isDirectProvider(settings.aiProvider)) {
+    const direct = await generateHtmlFromScreenshotDirect(selectedImage.base64, settings, {
+      width: selectedImage.width,
+      height: selectedImage.height,
+    });
+    return { html: direct.html, css: direct.css };
+  }
+
+  if (!settings.backendUrl) {
+    throw new Error("Backend URL not configured. Check Settings or switch to a Direct AI provider.");
+  }
+
+  const response = await fetch(`${settings.backendUrl}/api/analyze-html`, {
+    method: "POST",
+    headers: buildBackendHeaders(settings, includeDebug),
+    body: JSON.stringify({
+      imageBase64: selectedImage.base64,
+      mimeType: "image/png",
+    }),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody?.error?.message || `Server error: ${response.status}`);
+  }
+
+  const result = await response.json();
+  if (!result.success || !result.data) {
+    throw new Error(result.error?.message || "HTML generation failed");
+  }
+
+  return {
+    html: result.data.html || "",
+    css: result.data.css || "",
+    debug: result.debug,
+  };
+}
 
 export function useAnalysis() {
   const {
@@ -36,11 +114,6 @@ export function useAnalysis() {
       return;
     }
 
-    if (!settings.backendUrl) {
-      addToast("error", "Backend URL not configured. Check Settings.");
-      return;
-    }
-
     try {
       setView("processing");
       setStartTime(Date.now());
@@ -48,53 +121,9 @@ export function useAnalysis() {
 
       setProcessing("analyzing", "Generating semantic HTML & CSS...", 25);
 
-      const apiUrl = `${settings.backendUrl}/api/analyze-html`;
-
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-
-      if (settings.apiKey) {
-        headers["X-API-Key"] = settings.apiKey;
-      }
-
-      if (settings.geminiModel) {
-        const isOllama = settings.aiProvider === "ollama";
-        const isCloudModel = settings.geminiModel.includes("/");
-        if (!(isOllama && isCloudModel) && !(!isOllama && !isCloudModel)) {
-          headers["X-Gemini-Model"] = settings.geminiModel;
-        }
-      }
-
-      if (settings.aiProvider) {
-        headers["X-AI-Provider"] = settings.aiProvider;
-      }
-
-      const response = await fetch(apiUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          imageBase64: selectedImage.base64,
-          mimeType: "image/png",
-        }),
-      });
-
-      if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}));
-        throw new Error(
-          errorBody?.error?.message || `Server error: ${response.status}`
-        );
-      }
-
-      const result = await response.json();
-
-      if (!result.success || !result.data) {
-        throw new Error(result.error?.message || "HTML generation failed");
-      }
-
-      const { html, css } = result.data;
-      setHtmlContent(html || "");
-      setCssContent(css || "");
+      const { html, css } = await fetchScreenshotHtmlCss(selectedImage, settings, false);
+      setHtmlContent(html);
+      setCssContent(css);
 
       addToast("success", "Semantic HTML & CSS generated successfully!");
       setView("upload"); // Will show the code editors view when view is "upload" and content is available
@@ -162,7 +191,7 @@ export function useAnalysis() {
         await resolveImageAssets(
           designAnalysis.assets,
           selectedImage?.base64,
-          settings.backendUrl
+          isDirectProvider(settings.aiProvider) ? "" : settings.backendUrl
         );
       }
 
@@ -219,11 +248,6 @@ export function useAnalysis() {
       return;
     }
 
-    if (!settings.backendUrl) {
-      addToast("error", "Backend URL not configured. Check Settings.");
-      return;
-    }
-
     try {
       setView("processing");
       setStartTime(Date.now());
@@ -231,64 +255,18 @@ export function useAnalysis() {
 
       setProcessing("analyzing", "Generating semantic HTML & CSS...", 25);
 
-      const apiUrl = `${settings.backendUrl}/api/analyze-html`;
+      const { html, css, debug } = await fetchScreenshotHtmlCss(selectedImage, settings, true);
+      setHtmlContent(html);
+      setCssContent(css);
 
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-
-      if (settings.apiKey) {
-        headers["X-API-Key"] = settings.apiKey;
-      }
-
-      if (settings.geminiModel) {
-        const isOllama = settings.aiProvider === "ollama";
-        const isCloudModel = settings.geminiModel.includes("/");
-        if (!(isOllama && isCloudModel) && !(!isOllama && !isCloudModel)) {
-          headers["X-Gemini-Model"] = settings.geminiModel;
-        }
-      }
-
-      if (settings.aiProvider) {
-        headers["X-AI-Provider"] = settings.aiProvider;
-      }
-
-      headers["X-Debug-Mode"] = settings.debugMode ? "true" : "false";
-
-      const response = await fetch(apiUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          imageBase64: selectedImage.base64,
-          mimeType: "image/png",
-        }),
-      });
-
-      if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}));
-        throw new Error(
-          errorBody?.error?.message || `Server error: ${response.status}`
-        );
-      }
-
-      const result = await response.json();
-
-      if (!result.success || !result.data) {
-        throw new Error(result.error?.message || "HTML generation failed");
-      }
-
-      const { html, css } = result.data;
-      setHtmlContent(html || "");
-      setCssContent(css || "");
-
-      if (result.debug) {
+      if (debug) {
         setDebugData({
-          screenshotDimensions: result.debug.screenshotDimensions,
-          visionAnalysis: result.debug.visionAnalysis,
-          generatedHtml: result.debug.generatedHtml,
-          generatedCss: result.debug.generatedCss,
-          normalizedHtmlCss: result.debug.normalizedHtmlCss,
-          validationErrors: result.debug.validationErrors,
+          screenshotDimensions: debug.screenshotDimensions,
+          visionAnalysis: debug.visionAnalysis,
+          generatedHtml: debug.generatedHtml,
+          generatedCss: debug.generatedCss,
+          normalizedHtmlCss: debug.normalizedHtmlCss,
+          validationErrors: debug.validationErrors,
         });
       } else {
         setDebugData(null);
@@ -297,7 +275,7 @@ export function useAnalysis() {
       setProcessing("building-layout", "Parsing DOM tree and computing styles...", 55);
 
       // Extract design tree from rendered HTML/CSS in sandbox iframe
-      const designAnalysis = await extractDesignFromHtmlCss(html || "", css || "", {
+      const designAnalysis = await extractDesignFromHtmlCss(html, css, {
         createAutoLayout: settings.createAutoLayout,
         createComponents: settings.createComponents,
         createVariables: settings.createVariables,
@@ -315,7 +293,7 @@ export function useAnalysis() {
         await resolveImageAssets(
           designAnalysis.assets,
           selectedImage?.base64,
-          settings.backendUrl
+          isDirectProvider(settings.aiProvider) ? "" : settings.backendUrl
         );
       }
 
@@ -370,44 +348,27 @@ export function useAnalysis() {
       return;
     }
 
-    if (!settings.backendUrl) {
-      addToast("error", "Backend URL not configured. Check Settings.");
-      return;
-    }
-
     try {
       setIsGeneratingAi(true);
       setError(null);
 
-      const apiUrl = `${settings.backendUrl}/api/generate`;
-
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-
-      if (settings.apiKey) {
-        headers["X-API-Key"] = settings.apiKey;
+      if (isDirectProvider(settings.aiProvider)) {
+        const { html, css } = await generateHtmlFromPromptDirect(promptText, settings);
+        setHtmlContent(html);
+        setCssContent(css);
+        setDebugData(null);
+        addToast("success", "AI Design generated successfully!");
+        return;
       }
 
-      if (settings.geminiModel) {
-        const isOllama = settings.aiProvider === "ollama";
-        const isCloudModel = settings.geminiModel.includes("/");
-        if (!(isOllama && isCloudModel) && !(!isOllama && !isCloudModel)) {
-          headers["X-Gemini-Model"] = settings.geminiModel;
-        }
+      if (!settings.backendUrl) {
+        addToast("error", "Backend URL not configured. Check Settings or switch to a Direct AI provider.");
+        return;
       }
 
-      if (settings.aiProvider) {
-        headers["X-AI-Provider"] = settings.aiProvider;
-      }
-
-      if (settings.debugMode) {
-        headers["X-Debug-Mode"] = "true";
-      }
-
-      const response = await fetch(apiUrl, {
+      const response = await fetch(`${settings.backendUrl}/api/generate`, {
         method: "POST",
-        headers,
+        headers: buildBackendHeaders(settings, true),
         body: JSON.stringify({
           prompt: promptText.trim(),
         }),
@@ -557,32 +518,44 @@ async function resolveImageAssets(
     }
   }
 
-  // Fallback: Crop from screenshot if selectedImage is available for remaining unresolved assets
+  // Fallback: Crop directly in browser via HTML5 Canvas, or via backend if configured
   const unextracted = assets.filter((a) => a.bounds && !a.base64);
-  if (selectedImageBase64 && unextracted.length > 0 && backendUrl) {
-    try {
-      const assetsResponse = await fetch(`${backendUrl}/api/assets/extract`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          imageBase64: selectedImageBase64,
-          regions: unextracted.map((a) => ({
-            id: a.id,
-            ...a.bounds,
-          })),
-        }),
-      });
-      if (assetsResponse.ok) {
-        const assetsResult = await assetsResponse.json();
-        for (const extracted of assetsResult.assets || []) {
-          const asset = assets.find((a) => a.id === extracted.id);
-          if (asset && extracted.base64) {
-            asset.base64 = extracted.base64;
+  if (selectedImageBase64 && unextracted.length > 0) {
+    if (backendUrl) {
+      try {
+        const assetsResponse = await fetch(`${backendUrl}/api/assets/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageBase64: selectedImageBase64,
+            regions: unextracted.map((a) => ({
+              id: a.id,
+              ...a.bounds,
+            })),
+          }),
+        });
+        if (assetsResponse.ok) {
+          const assetsResult = await assetsResponse.json();
+          for (const extracted of assetsResult.assets || []) {
+            const asset = assets.find((a) => a.id === extracted.id);
+            if (asset && extracted.base64) {
+              asset.base64 = extracted.base64;
+            }
           }
         }
+      } catch (e) {
+        console.warn("Asset extraction from screenshot failed — using browser crop fallback", e);
       }
-    } catch (e) {
-      console.warn("Asset extraction from screenshot failed — continuing", e);
+    }
+
+    // Pure browser Canvas cropper fallback for Direct AI mode (no backend needed)
+    for (const asset of unextracted) {
+      if (!asset.base64 && asset.bounds) {
+        const cropped = await cropRegionFromBase64Canvas(selectedImageBase64, asset.bounds);
+        if (cropped) {
+          asset.base64 = cropped;
+        }
+      }
     }
   }
 
@@ -598,6 +571,39 @@ async function resolveImageAssets(
       }
     }
   }
+}
+
+function cropRegionFromBase64Canvas(
+  base64OrDataUrl: string,
+  bounds: { x: number; y: number; width: number; height: number }
+): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const sx = Math.max(0, Math.round(bounds.x || 0));
+        const sy = Math.max(0, Math.round(bounds.y || 0));
+        const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round(bounds.width || 100)));
+        const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(bounds.height || 100)));
+        const canvas = document.createElement("canvas");
+        canvas.width = sw;
+        canvas.height = sh;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+          const dataUrl = canvas.toDataURL("image/png");
+          const comma = dataUrl.indexOf(",");
+          resolve(comma !== -1 ? dataUrl.slice(comma + 1) : dataUrl);
+          return;
+        }
+      } catch (_) {}
+      resolve("");
+    };
+    img.onerror = () => resolve("");
+    img.src = base64OrDataUrl.startsWith("data:")
+      ? base64OrDataUrl
+      : `data:image/png;base64,${base64OrDataUrl}`;
+  });
 }
 
 function generateFallbackPlaceholder(width: number, height: number): string {

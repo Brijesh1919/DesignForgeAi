@@ -58,7 +58,7 @@ export interface PluginSettings extends GenerationOptions {
 export const DEFAULT_SETTINGS: PluginSettings = {
   backendUrl: "http://localhost:3001",
   apiKey: "",
-  geminiModel: "qwen2.5vl:3b", // Set qwen2.5vl:3b as default model
+  geminiModel: "gemini-3.5-flash-lite",
   theme: "dark",
   qualityMode: "balanced",
   debugMode: false,
@@ -80,7 +80,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   showComponentTree: false,
   showSceneGraph: false,
 
-  aiProvider: "ollama",
+  aiProvider: "gemini",
 };
 
 // ─── History ─────────────────────────────────────────────────
