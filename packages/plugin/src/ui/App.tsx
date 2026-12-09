@@ -17,6 +17,7 @@ import { ExportCodeView } from "./components/ExportCodeView";
 import { ResponsiveView } from "./components/ResponsiveView";
 import { Presets3DView } from "./components/Presets3DView";
 import { Mockup3DView } from "./components/Mockup3DView";
+import { TokensView } from "./components/TokensView";
 import { FeatureTabs } from "./components/FeatureTabs";
 import "./styles/theme.css";
 
@@ -93,7 +94,11 @@ export const App: React.FC = () => {
     setView("upload");
   };
 
-  const isStudioMode = inputMode === "export-code" || inputMode === "3d-presets" || inputMode === "3d-mockup";
+  const isStudioMode =
+    inputMode === "export-code" ||
+    inputMode === "3d-presets" ||
+    inputMode === "3d-mockup" ||
+    inputMode === "tokens-studio";
 
   return (
     <div className="app" data-theme={settings.theme === "system" ? "dark" : settings.theme}>
@@ -161,6 +166,8 @@ export const App: React.FC = () => {
                 <Presets3DView />
               ) : inputMode === "3d-mockup" && !htmlContent && !cssContent ? (
                 <Mockup3DView />
+              ) : inputMode === "tokens-studio" && !htmlContent && !cssContent ? (
+                <TokensView />
               ) : inputMode === "agent-bridge" && !htmlContent && !cssContent ? (
                 <AgentBridgeView />
               ) : inputMode === "html-css" && !htmlContent && !cssContent ? (

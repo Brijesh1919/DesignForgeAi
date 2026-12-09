@@ -28,19 +28,22 @@ const WEIGHT_MAP: Record<string, string> = {
  */
 const WEIGHT_ALTERNATIVES: Record<string, string[]> = {
   Thin: ["Thin", "Hairline", "100"],
-  ExtraLight: ["ExtraLight", "UltraLight", "200"],
+  ExtraLight: ["ExtraLight", "Extra Light", "UltraLight", "Ultra Light", "200"],
+  "Extra Light": ["Extra Light", "ExtraLight", "UltraLight", "200"],
   Light: ["Light", "300"],
   Regular: ["Regular", "Normal", "400", "Book"],
   Medium: ["Medium", "500"],
-  SemiBold: ["SemiBold", "DemiBold", "600"],
+  SemiBold: ["SemiBold", "Semi Bold", "DemiBold", "Demi Bold", "600"],
+  "Semi Bold": ["Semi Bold", "SemiBold", "DemiBold", "Demi Bold", "600"],
   Bold: ["Bold", "700"],
-  ExtraBold: ["ExtraBold", "UltraBold", "800"],
+  ExtraBold: ["ExtraBold", "Extra Bold", "UltraBold", "Ultra Bold", "800"],
+  "Extra Bold": ["Extra Bold", "ExtraBold", "UltraBold", "800"],
   Black: ["Black", "Heavy", "900"],
 };
 
 /**
  * Load a font, with fallback logic.
- * Returns the loaded FontName or a fallback.
+ * Preserves exact Figma style names like "Semi Bold" or "Bold Italic" first.
  */
 export async function loadFont(
   family: string,
@@ -48,7 +51,7 @@ export async function loadFont(
 ): Promise<FontName> {
   const safeFamily = (family && family.trim()) ? family.trim() : "Inter";
   const safeWeight = (weight && weight.trim()) ? weight.trim() : "Regular";
-  const style = WEIGHT_MAP[safeWeight] || "Regular";
+  const style = WEIGHT_MAP[safeWeight] || safeWeight;
   const cacheKey = `${safeFamily}:${style}`;
 
   // Check cache

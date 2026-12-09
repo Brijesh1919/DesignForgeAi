@@ -12,6 +12,77 @@ import type {
   HistoryItem,
 } from "./types";
 
+// ─── Tokens & Theme Studio Contracts ─────────────────────────
+
+export type TokenColorCategory =
+  | "primary"
+  | "secondary"
+  | "accent"
+  | "background"
+  | "surface"
+  | "text"
+  | "border"
+  | "neutral";
+
+export interface TokenColorItem {
+  id: string;
+  name: string;
+  value: string; // Hex #RRGGBB
+  opacity: number;
+  category: TokenColorCategory;
+  usageCount: number;
+  sources: Array<"fill" | "stroke" | "text">;
+}
+
+export interface TokenTypographyItem {
+  id: string;
+  name: string;
+  fontFamily: string;
+  fontWeight: string;
+  fontSize: number;
+  lineHeight?: number;
+  letterSpacing: number;
+  usageCount: number;
+}
+
+export interface TokenScaleItem {
+  id: string;
+  name: string;
+  value: number;
+  usageCount: number;
+}
+
+export interface TokenShadowItem {
+  id: string;
+  name: string;
+  usageCount: number;
+  effect: {
+    type: "DROP_SHADOW" | "INNER_SHADOW";
+    color: string;
+    offsetX: number;
+    offsetY: number;
+    blur: number;
+    spread: number;
+    opacity: number;
+  };
+}
+
+export interface ExtractedDesignTokens {
+  sourceNode: {
+    id: string;
+    name: string;
+    type: string;
+    width: number;
+    height: number;
+    nodeCount: number;
+  };
+  colors: TokenColorItem[];
+  typography: TokenTypographyItem[];
+  spacing: TokenScaleItem[];
+  radii: TokenScaleItem[];
+  shadows: TokenShadowItem[];
+}
+
 // ─── UI → Plugin Messages ────────────────────────────────────
 
 export type UIToPluginMessage =
@@ -275,6 +346,37 @@ export type UIToPluginMessage =
         height?: number;
         existingMockupId?: string;
         studioSettings?: Record<string, any>;
+      };
+    }
+  | {
+      type: "SCAN_DESIGN_TOKENS";
+      payload?: {
+        requestId?: string;
+        nodeId?: string;
+      };
+    }
+  | {
+      type: "SYNC_TOKENS_TO_FIGMA";
+      payload: {
+        requestId?: string;
+        nodeId?: string;
+        tokens: ExtractedDesignTokens;
+        createVariables: boolean;
+        createPaintStyles: boolean;
+        createTextStyles: boolean;
+        createEffectStyles: boolean;
+        bindToNodes: boolean;
+      };
+    }
+  | {
+      type: "APPLY_TOKEN_THEME_SWITCH";
+      payload: {
+        requestId?: string;
+        nodeId?: string;
+        mode: "dark" | "light" | "accent";
+        accentHex?: string;
+        sourceAccentHex?: string;
+        cloneFrame?: boolean;
       };
     };
 
@@ -568,6 +670,41 @@ export type PluginToUIMessage =
       payload: {
         type: "success" | "error" | "warning" | "info";
         message: string;
+      };
+    }
+  | {
+      type: "DESIGN_TOKENS_SCANNED";
+      payload: {
+        requestId?: string;
+        success: boolean;
+        tokens?: ExtractedDesignTokens;
+        error?: string;
+      };
+    }
+  | {
+      type: "TOKENS_SYNC_RESULT";
+      payload: {
+        requestId?: string;
+        success: boolean;
+        variablesCreated: number;
+        paintStylesCreated: number;
+        textStylesCreated: number;
+        effectStylesCreated: number;
+        nodesBound: number;
+        details: string[];
+        error?: string;
+      };
+    }
+  | {
+      type: "TOKEN_THEME_SWITCH_RESULT";
+      payload: {
+        requestId?: string;
+        success: boolean;
+        createdFrameId?: string;
+        createdFrameName?: string;
+        nodesUpdated: number;
+        mode: string;
+        error?: string;
       };
     };
 

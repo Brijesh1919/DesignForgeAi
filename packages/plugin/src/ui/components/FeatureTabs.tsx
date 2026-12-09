@@ -13,7 +13,7 @@ import React, { useRef, useState, useEffect, useCallback } from "react";
 import { useAppStore } from "../stores/appStore";
 
 interface TabItem {
-  id: "screenshot" | "html-css" | "generate-ai" | "website-url" | "agent-bridge" | "export-code" | "responsive" | "3d-presets" | "3d-mockup";
+  id: "screenshot" | "html-css" | "generate-ai" | "website-url" | "agent-bridge" | "export-code" | "responsive" | "3d-presets" | "3d-mockup" | "tokens-studio";
   icon: string;
   label: string;
 }
@@ -28,6 +28,7 @@ const TABS: TabItem[] = [
   { id: "responsive", icon: "📱", label: "Responsive" },
   { id: "3d-presets", icon: "🎲", label: "3D Presets" },
   { id: "3d-mockup", icon: "📐", label: "3D Mockup" },
+  { id: "tokens-studio", icon: "🎨", label: "Tokens and Theme studio" },
 ];
 
 export const FeatureTabs: React.FC = () => {

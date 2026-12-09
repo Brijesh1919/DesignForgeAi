@@ -44,6 +44,11 @@ import { generateLoaderBufferAnimation } from "./generators/loader-buffer-animat
 import { convertToResponsiveFrame } from "./generators/responsive-converter";
 import { apply3DPreset } from "./generators/presets-3d-generator";
 import { generateDeviceMockup, placeStudio3DMockup } from "./generators/mockup-3d-generator";
+import {
+  scanDesignTokensFromNode,
+  syncTokensToFigma,
+  applyTokenThemeSwitch,
+} from "./generators/tokens-studio-generator";
 
 // ─── Plugin Init ─────────────────────────────────────────────
 
@@ -175,6 +180,18 @@ figma.ui.onmessage = async (msg: UIToPluginMessage) => {
 
     case "EXPORT_CHILD_PREVIEWS":
       await handleExportChildPreviews(msg.payload);
+      break;
+
+    case "SCAN_DESIGN_TOKENS":
+      await handleScanDesignTokens(msg.payload);
+      break;
+
+    case "SYNC_TOKENS_TO_FIGMA":
+      await handleSyncTokensToFigma(msg.payload);
+      break;
+
+    case "APPLY_TOKEN_THEME_SWITCH":
+      await handleApplyTokenThemeSwitch(msg.payload);
       break;
 
     case "EXECUTE_EVAL_SCRIPT":
@@ -3253,6 +3270,85 @@ async function handleCreateStudio3DMockup(payload: any = {}): Promise<void> {
       },
     });
   }
+}
+
+// ─── Tokens & Theme Studio Handlers ──────────────────────────
+
+async function handleScanDesignTokens(payload: any = {}): Promise<void> {
+  const result = await scanDesignTokensFromNode(payload.nodeId);
+  figma.ui.postMessage({
+    type: "DESIGN_TOKENS_SCANNED",
+    payload: {
+      requestId: payload.requestId,
+      success: result.success,
+      tokens: result.tokens,
+      error: result.error,
+    },
+  });
+}
+
+async function handleSyncTokensToFigma(payload: any): Promise<void> {
+  figma.notify("🎨 Syncing Design Tokens & Styles...", { timeout: 2000 });
+  const result = await syncTokensToFigma({
+    nodeId: payload.nodeId,
+    tokens: payload.tokens,
+    createVariables: payload.createVariables !== false,
+    createPaintStyles: payload.createPaintStyles !== false,
+    createTextStyles: payload.createTextStyles !== false,
+    createEffectStyles: payload.createEffectStyles !== false,
+    bindToNodes: Boolean(payload.bindToNodes),
+  });
+
+  if (result.success) {
+    figma.notify(
+      `✅ Synced ${result.variablesCreated} vars & ${result.paintStylesCreated + result.textStylesCreated + result.effectStylesCreated} styles!`,
+      { timeout: 3000 }
+    );
+  } else {
+    figma.notify(`❌ Token sync failed: ${result.error || "Unknown error"}`, {
+      error: true,
+      timeout: 4000,
+    });
+  }
+
+  figma.ui.postMessage({
+    type: "TOKENS_SYNC_RESULT",
+    payload: {
+      requestId: payload.requestId,
+      ...result,
+    },
+  });
+}
+
+async function handleApplyTokenThemeSwitch(payload: any): Promise<void> {
+  figma.notify(`🌓 Applying ${payload.mode} theme switch...`, { timeout: 2000 });
+  const result = await applyTokenThemeSwitch({
+    nodeId: payload.nodeId,
+    mode: payload.mode,
+    accentHex: payload.accentHex,
+    sourceAccentHex: payload.sourceAccentHex,
+    cloneFrame: payload.cloneFrame !== false,
+  });
+
+  if (result.success) {
+    figma.notify(
+      `✅ Theme switched (${result.nodesUpdated} layers updated)!`,
+      { timeout: 3000 }
+    );
+  } else {
+    figma.notify(`❌ Theme switch failed: ${result.error || "Unknown error"}`, {
+      error: true,
+      timeout: 4000,
+    });
+  }
+
+  figma.ui.postMessage({
+    type: "TOKEN_THEME_SWITCH_RESULT",
+    payload: {
+      requestId: payload.requestId,
+      ...result,
+    },
+  });
 }
 
 
