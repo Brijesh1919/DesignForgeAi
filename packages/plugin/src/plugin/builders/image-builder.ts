@@ -10,16 +10,22 @@
 export async function insertImage(
   frame: FrameNode | RectangleNode,
   imageData: Uint8Array,
-  debugMode?: boolean
+  debugMode?: boolean,
+  scaleMode: "FILL" | "FIT" = "FILL"
 ): Promise<void> {
   try {
     const image = figma.createImage(imageData);
 
+    const existingSolids = Array.isArray(frame.fills)
+      ? (frame.fills as Paint[]).filter((p) => p && p.type === "SOLID" && p.visible !== false)
+      : [];
+
     frame.fills = [
+      ...existingSolids,
       {
         type: "IMAGE",
         imageHash: image.hash,
-        scaleMode: "FILL",
+        scaleMode,
       },
     ];
 
@@ -47,7 +53,8 @@ export async function insertImage(
 export async function insertImageFromUrl(
   frame: FrameNode | RectangleNode,
   url: string,
-  debugMode?: boolean
+  debugMode?: boolean,
+  scaleMode: "FILL" | "FIT" = "FILL"
 ): Promise<void> {
   if (!url || typeof url !== "string") return;
 
@@ -64,11 +71,16 @@ export async function insertImageFromUrl(
     }
 
     if (imageHash) {
+      const existingSolids = Array.isArray(frame.fills)
+        ? (frame.fills as Paint[]).filter((p) => p && p.type === "SOLID" && p.visible !== false)
+        : [];
+
       frame.fills = [
+        ...existingSolids,
         {
           type: "IMAGE",
           imageHash: imageHash,
-          scaleMode: "FILL",
+          scaleMode,
         },
       ];
       if (debugMode) {

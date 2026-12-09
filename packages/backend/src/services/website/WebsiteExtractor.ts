@@ -8,7 +8,8 @@
 const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
   let nodeIdCounter = 0;
   let totalNodesVisited = 0;
-  const MAX_DOM_NODES = 2600;
+  const MAX_DOM_NODES = 7500;
+  const MAX_ASSETS = 250;
   function nextId() { return 'wn_' + (++nodeIdCounter); }
 
   function rgbaToHex(s) {
@@ -43,22 +44,120 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
 
   function px(v) { if (!v) return 0; const n = parseFloat(v); return isNaN(n) ? 0 : Math.round(n); }
 
-  function parseFW(fw) {
-    if (!fw) return 'Regular';
-    const lo = fw.toLowerCase().trim();
-    if (lo === 'bold') return 'Bold';
-    if (lo === 'normal') return 'Regular';
-    if (lo === 'lighter') return 'Light';
-    if (lo === 'bolder') return 'ExtraBold';
-    const n = parseInt(fw, 10);
-    if (isNaN(n)) return 'Regular';
-    if (n <= 300) return 'Light';
-    if (n === 400) return 'Regular';
-    if (n === 500) return 'Medium';
-    if (n === 600) return 'SemiBold';
-    if (n === 700) return 'Bold';
-    if (n >= 800) return 'ExtraBold';
-    return 'Regular';
+  function parseFW(fw, fontStyle) {
+    const isItalic = fontStyle && fontStyle.toLowerCase().includes('italic');
+    let base = 'Regular';
+    if (fw) {
+      const lo = fw.toLowerCase().trim();
+      if (lo === 'bold') base = 'Bold';
+      else if (lo === 'normal') base = 'Regular';
+      else if (lo === 'lighter') base = 'Light';
+      else if (lo === 'bolder') base = 'Extra Bold';
+      else {
+        const n = parseInt(fw, 10);
+        if (!isNaN(n)) {
+          if (n <= 200) base = 'Extra Light';
+          else if (n <= 300) base = 'Light';
+          else if (n <= 400) base = 'Regular';
+          else if (n <= 500) base = 'Medium';
+          else if (n <= 600) base = 'Semi Bold';
+          else if (n <= 700) base = 'Bold';
+          else if (n <= 800) base = 'Extra Bold';
+          else base = 'Black';
+        }
+      }
+    }
+    if (!isItalic) return base;
+    return base === 'Regular' ? 'Italic' : base + ' Italic';
+  }
+
+  function parseOpacity(val) {
+    const n = parseFloat(val);
+    return isNaN(n) ? 1.0 : Math.max(0, Math.min(1, n));
+  }
+
+  function extractColorOpacity(hex8) {
+    return hex8 && hex8.length > 7 ? Math.round((parseInt(hex8.substring(7, 9), 16) / 255) * 100) / 100 : 1.0;
+  }
+
+  function splitBgLayers(bgImg) {
+    if (!bgImg || bgImg === 'none') return [];
+    const layers = [];
+    let depth = 0, quote = null, start = 0;
+    for (let i = 0; i < bgImg.length; i++) {
+      const ch = bgImg[i];
+      if (quote) {
+        if (ch === quote && bgImg[i - 1] !== '\\\\') quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (ch === ',' && depth === 0) {
+        const part = bgImg.slice(start, i).trim();
+        if (part) layers.push(part);
+        start = i + 1;
+      }
+    }
+    const last = bgImg.slice(start).trim();
+    if (last) layers.push(last);
+    return layers;
+  }
+
+  function parseGradientLayer(layer) {
+    if (!layer || !layer.includes('gradient(')) return null;
+    const gm = layer.match(/(rgba?\\([^)]+\\)|hsla?\\([^)]+\\)|oklch\\([^)]+\\)|lab\\([^)]+\\)|color\\([^)]+\\)|#[0-9a-fA-F]{3,8})/g);
+    if (!gm || gm.length < 2) return null;
+    const stops = gm.map((c, i) => {
+      const h = rgbaToHex(c);
+      return { position: i / (gm.length - 1), color: h.substring(0, 7), opacity: extractColorOpacity(h) };
+    });
+    return {
+      type: layer.includes('radial') ? 'GRADIENT_RADIAL' : 'GRADIENT_LINEAR',
+      rawGradient: layer,
+      gradientStops: stops
+    };
+  }
+
+  function extractRotationDeg(transformStr) {
+    if (!transformStr || transformStr === 'none') return 0;
+    const m = transformStr.match(/^matrix\\(([^)]+)\\)$/);
+    if (!m) return 0;
+    const parts = m[1].split(',').map(v => parseFloat(v.trim()));
+    if (parts.length < 4 || isNaN(parts[0]) || isNaN(parts[1])) return 0;
+    const deg = Math.round(Math.atan2(parts[1], parts[0]) * (180 / Math.PI) * 10) / 10;
+    return Math.abs(deg) >= 0.5 ? deg : 0;
+  }
+
+  function resolveSvgMarkup(svgEl, style, w, h) {
+    try {
+      const clone = svgEl.cloneNode(true);
+      const uses = Array.from(clone.querySelectorAll('use'));
+      for (const u of uses) {
+        const ref = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
+        if (ref && ref.startsWith('#')) {
+          const target = document.getElementById(ref.slice(1));
+          if (target) {
+            const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            if (target.getAttribute('viewBox') && !clone.getAttribute('viewBox')) {
+              clone.setAttribute('viewBox', target.getAttribute('viewBox'));
+            }
+            for (const ch of Array.from(target.childNodes)) {
+              g.appendChild(ch.cloneNode(true));
+            }
+            if (u.getAttribute('fill')) g.setAttribute('fill', u.getAttribute('fill'));
+            if (u.getAttribute('stroke')) g.setAttribute('stroke', u.getAttribute('stroke'));
+            u.replaceWith(g);
+          }
+        }
+      }
+      if (!clone.getAttribute('width')) clone.setAttribute('width', String(w));
+      if (!clone.getAttribute('height')) clone.setAttribute('height', String(h));
+      const c = rgbaToHex(style.color).substring(0, 7);
+      let raw = clone.outerHTML;
+      if (c && c !== '#00000000') raw = raw.replace(/currentColor/g, c);
+      return raw.length <= 65000 ? raw : undefined;
+    } catch(e) { return undefined; }
   }
 
   function parseLH(lh, fs) {
@@ -149,7 +248,7 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
         bounds: { x: px(s.left) || 0, y: px(s.top) || 0, width: Math.max(1, pw || 20), height: Math.max(1, ph || 20) },
         layout: { display: s.display, direction: 'NONE', flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'flex-start', flexWrap: 'nowrap', gap: 0, rowGap: 0, columnGap: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, flexGrow: 0, flexShrink: 1, alignSelf: 'auto' },
         style: { fills, strokes: [], effects: [], cornerRadius: px(s.borderRadius) || 0, opacity: parseFloat(s.opacity) || 1.0, clipsContent: s.overflow === 'hidden', visible: true, position: s.position || 'absolute', zIndex: 0, overflow: s.overflow || 'visible' },
-        text: raw ? { content: raw, fontFamily: (s.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(), fontWeight: parseFW(s.fontWeight), fontSize: fs, lineHeight: parseLH(s.lineHeight, fs), letterSpacing: px(s.letterSpacing) || 0, textAlign: 'LEFT', textCase: 'ORIGINAL', textDecoration: 'NONE', color: rgbaToHex(s.color).substring(0, 7), opacity: 1.0, width: Math.max(1, pw || 20), height: Math.max(1, ph || 20) } : undefined,
+        text: raw ? { content: raw, fontFamily: (s.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(), fontWeight: parseFW(s.fontWeight, s.fontStyle), fontSize: fs, lineHeight: parseLH(s.lineHeight, fs), letterSpacing: px(s.letterSpacing) || 0, textAlign: 'LEFT', textCase: 'ORIGINAL', textDecoration: 'NONE', color: rgbaToHex(s.color).substring(0, 7), opacity: extractColorOpacity(rgbaToHex(s.color)), width: Math.max(1, pw || 20), height: Math.max(1, ph || 20) } : undefined,
         isPseudo: true, pseudoType: pseudo === '::before' ? 'before' : 'after', children: []
       };
     } catch(e) { return null; }
@@ -180,17 +279,41 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
         } else if (isrc.startsWith('data:image/svg+xml;base64,')) {
           try { svgContent = atob(isrc.split(',')[1]); } catch(e) {}
         }
-        if (svgContent && svgContent.length > 45000) { svgContent = undefined; type = 'FRAME'; }
+        if (svgContent && svgContent.length > 65000) { svgContent = undefined; type = 'FRAME'; }
       }
     } else if (tag === 'svg') {
       type = 'VECTOR';
+      svgContent = resolveSvgMarkup(el, style, width, height);
+      if (!svgContent) type = 'FRAME';
+    } else if (tag === 'canvas') {
       try {
-        const c = rgbaToHex(style.color).substring(0, 7);
-        let raw = el.outerHTML;
-        if (c && c !== '#00000000') raw = raw.replace(/currentColor/g, c);
-        if (raw.length <= 45000) svgContent = raw;
-        else type = 'FRAME';
+        const dataUrl = el.toDataURL('image/png');
+        if (dataUrl && dataUrl.length > 32) {
+          type = 'IMAGE';
+          imageRef = dataUrl;
+        }
       } catch(e) {}
+    } else if (tag === 'video') {
+      let vsrc = el.poster || '';
+      if (vsrc) {
+        try { vsrc = new URL(vsrc, window.location.href).href; } catch(e) {}
+        type = 'IMAGE';
+        imageRef = vsrc;
+      } else {
+        try {
+          const c = document.createElement('canvas');
+          c.width = width; c.height = height;
+          const cx = c.getContext('2d');
+          if (cx) {
+            cx.drawImage(el, 0, 0, width, height);
+            const dataUrl = c.toDataURL('image/png');
+            if (dataUrl && dataUrl.length > 32) {
+              type = 'IMAGE';
+              imageRef = dataUrl;
+            }
+          }
+        } catch(e) {}
+      }
     }
 
     const bp = extractPseudo(el, '::before');
@@ -233,23 +356,26 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
     }
 
     const fills = [];
-    if (!bgTransp) fills.push({ type: 'SOLID', color: bgCol.substring(0, 7), opacity: bgCol.length > 7 ? parseInt(bgCol.substring(7, 9), 16) / 255 : 1.0 });
+    if (!bgTransp) fills.push({ type: 'SOLID', color: bgCol.substring(0, 7), opacity: extractColorOpacity(bgCol) });
+    const bgOverlayFills = [];
     if (style.backgroundImage && style.backgroundImage !== 'none') {
-      const um = style.backgroundImage.match(/url\\(["']?([^"'\\)]+)["']?\\)/);
-      if (um && um[1] && !um[1].startsWith('data:image/svg+xml')) {
-        let bsrc = um[1];
-        try { bsrc = new URL(bsrc, window.location.href).href; } catch(e) {}
-        if (el.children.length === 0) type = 'IMAGE';
-        imageRef = bsrc;
-      } else if (style.backgroundImage.includes('gradient')) {
-        const gm = style.backgroundImage.match(/(rgba?\\([^)]+\\)|hsla?\\([^)]+\\)|oklch\\([^)]+\\)|lab\\([^)]+\\)|color\\([^)]+\\)|#[0-9a-fA-F]{3,8})/g);
-        if (gm && gm.length >= 2) {
-          const stops = gm.map((c, i) => {
-            const h = rgbaToHex(c);
-            return { position: i / (gm.length - 1), color: h.substring(0, 7), opacity: h.length > 7 ? parseInt(h.substring(7, 9), 16) / 255 : 1.0 };
-          });
-          fills.push({ type: style.backgroundImage.includes('radial') ? 'GRADIENT_RADIAL' : 'GRADIENT_LINEAR', gradientStops: stops });
+      const bgLayers = splitBgLayers(style.backgroundImage);
+      for (let li = bgLayers.length - 1; li >= 0; li--) {
+        const layer = bgLayers[li];
+        const um = layer.match(/url\\(["']?([^"'\\)]+)["']?\\)/);
+        if (um && um[1] && !um[1].startsWith('data:image/svg+xml')) {
+          let bsrc = um[1];
+          try { bsrc = new URL(bsrc, window.location.href).href; } catch(e) {}
+          if (el.children.length === 0) type = 'IMAGE';
+          if (!imageRef) imageRef = bsrc;
+        } else if (layer.includes('gradient(')) {
+          const grad = parseGradientLayer(layer);
+          if (grad) bgOverlayFills.push(grad);
         }
+      }
+      if (!imageRef && bgOverlayFills.length > 0) {
+        for (const gf of bgOverlayFills) fills.push(gf);
+        bgOverlayFills.length = 0;
       }
     }
 
@@ -344,14 +470,29 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
       alignSelf: style.alignSelf || 'auto', gridTemplateColumns: style.gridTemplateColumns || undefined
     };
 
+    const rotDeg = extractRotationDeg(style.transform);
     const nodeStyle = {
-      fills, strokes, effects, cornerRadius, opacity: parseFloat(style.opacity) || 1.0,
-      clipsContent: style.overflow === 'hidden', visible: true, position: style.position || 'static',
+      fills, strokes, effects, cornerRadius, opacity: parseOpacity(style.opacity),
+      clipsContent: style.overflow === 'hidden' || style.overflow === 'clip', visible: true, position: style.position || 'static',
       zIndex: style.zIndex === 'auto' ? 0 : parseInt(style.zIndex, 10) || 0,
-      overflow: style.overflow || 'visible', objectFit: style.objectFit || undefined,
+      overflow: style.overflow || 'visible', objectFit: style.objectFit || (style.backgroundSize === 'contain' ? 'contain' : undefined),
       transform: style.transform && style.transform !== 'none' ? style.transform : undefined,
+      rotation: rotDeg || undefined,
       textAlign: (style.textAlign || 'left').toLowerCase()
     };
+
+    function mapTextCase(tt) {
+      if (tt === 'uppercase') return 'UPPER';
+      if (tt === 'lowercase') return 'LOWER';
+      if (tt === 'capitalize') return 'TITLE';
+      return 'ORIGINAL';
+    }
+    function mapTextDeco(td) {
+      if (!td) return 'NONE';
+      if (td.includes('underline')) return 'UNDERLINE';
+      if (td.includes('line-through')) return 'STRIKETHROUGH';
+      return 'NONE';
+    }
 
     const keepWs = style.whiteSpace && style.whiteSpace.includes('pre');
     let textData = undefined;
@@ -364,13 +505,14 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
       }
       const tc = keepWs ? rawTc.trim() : rawTc.replace(/[ \\t\\r\\f\\v]+/g, ' ').replace(/ *\\n */g, '\\n').trim();
       const fs = px(style.fontSize) || 14;
+      const tHex = rgbaToHex(style.color);
       textData = {
         content: tc, fontFamily: (style.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(),
-        fontWeight: parseFW(style.fontWeight), fontSize: fs, lineHeight: parseLH(style.lineHeight, fs),
+        fontWeight: parseFW(style.fontWeight, style.fontStyle), fontSize: fs, lineHeight: parseLH(style.lineHeight, fs),
         letterSpacing: px(style.letterSpacing) || 0, textAlign: mapTA(style.textAlign),
-        textCase: style.textTransform === 'uppercase' ? 'UPPER' : 'ORIGINAL',
-        textDecoration: style.textDecorationLine === 'underline' ? 'UNDERLINE' : 'NONE',
-        color: rgbaToHex(style.color).substring(0, 7), opacity: 1.0, width, height
+        textCase: mapTextCase(style.textTransform),
+        textDecoration: mapTextDeco(style.textDecorationLine),
+        color: tHex.substring(0, 7), opacity: extractColorOpacity(tHex), width, height
       };
     }
 
@@ -380,6 +522,36 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
     name = (tag + eid + ecl) || name;
 
     const node = { id: nextId(), type, tagName: tag, name, bounds: { x, y, width, height }, layout, style: nodeStyle, text: textData, imageRef, svgContent, children: [] };
+
+    if (bgOverlayFills.length > 0 && type !== 'TEXT' && type !== 'IMAGE' && type !== 'VECTOR') {
+      node.children.push({
+        id: nextId(), type: 'FRAME', tagName: 'div', name: 'bg-gradient-overlay',
+        bounds: { x: 0, y: 0, width, height },
+        layout: { display: 'block', direction: 'NONE', flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'flex-start', flexWrap: 'nowrap', gap: 0, rowGap: 0, columnGap: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, flexGrow: 0, flexShrink: 1, alignSelf: 'auto' },
+        style: { fills: bgOverlayFills, strokes: [], effects: [], cornerRadius, opacity: 1.0, clipsContent: false, visible: true, position: 'absolute', zIndex: 0, overflow: 'visible' },
+        children: []
+      });
+    }
+
+    // Preserve <input> / <textarea> value or placeholder text
+    if ((tag === 'input' || tag === 'textarea') && el.type !== 'hidden' && el.type !== 'checkbox' && el.type !== 'radio') {
+      const inputVal = (el.value || el.getAttribute('placeholder') || '').trim();
+      if (inputVal) {
+        const isPlaceholder = !el.value;
+        const padL = px(style.paddingLeft) || 10;
+        const padT = px(style.paddingTop) || Math.max(4, Math.round((height - (px(style.fontSize) || 14) * 1.2) / 2));
+        const fs = px(style.fontSize) || 14;
+        const iHex = rgbaToHex(style.color);
+        node.children.push({
+          id: nextId(), type: 'TEXT', tagName: '#text', name: isPlaceholder ? 'placeholder' : 'input-value',
+          bounds: { x: padL, y: padT, width: Math.max(10, width - padL - (px(style.paddingRight) || 10)), height: Math.max(14, height - padT * 2) },
+          layout: { display: 'inline', direction: 'NONE', flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'flex-start', flexWrap: 'nowrap', gap: 0, rowGap: 0, columnGap: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, flexGrow: 0, flexShrink: 1, alignSelf: 'auto' },
+          style: { fills: [], strokes: [], effects: [], cornerRadius: 0, opacity: isPlaceholder ? 0.55 : 1.0, clipsContent: false, visible: true, position: 'static', zIndex: 0, overflow: 'visible' },
+          text: { content: inputVal, fontFamily: (style.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(), fontWeight: parseFW(style.fontWeight, style.fontStyle), fontSize: fs, lineHeight: parseLH(style.lineHeight, fs), letterSpacing: px(style.letterSpacing) || 0, textAlign: mapTA(style.textAlign), textCase: 'ORIGINAL', textDecoration: 'NONE', color: iHex.substring(0, 7), opacity: extractColorOpacity(iHex), width: Math.max(10, width - padL * 2), height: Math.max(14, height - padT * 2) },
+          children: []
+        });
+      }
+    }
 
     if (bp && type !== 'TEXT') node.children.push(bp);
 
@@ -412,8 +584,8 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
                 id: nextId(), type: 'TEXT', tagName: '#text', name: tc.substring(0, 20) || 'text',
                 bounds: { x: tx, y: ty, width: tw, height: th },
                 layout: { display: 'inline', direction: 'NONE', flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'flex-start', flexWrap: 'nowrap', gap: 0, rowGap: 0, columnGap: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, flexGrow: 0, flexShrink: 1, alignSelf: 'auto' },
-                style: { fills: [], strokes: [], effects: [], cornerRadius: 0, opacity: parseFloat(style.opacity) || 1.0, clipsContent: false, visible: true, position: 'static', zIndex: 0, overflow: 'visible' },
-                text: { content: tc, fontFamily: (style.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(), fontWeight: parseFW(style.fontWeight), fontSize: fs, lineHeight: parseLH(style.lineHeight, fs), letterSpacing: px(style.letterSpacing) || 0, textAlign: mapTA(style.textAlign), textCase: style.textTransform === 'uppercase' ? 'UPPER' : 'ORIGINAL', textDecoration: style.textDecorationLine === 'underline' ? 'UNDERLINE' : 'NONE', color: rgbaToHex(style.color).substring(0, 7), opacity: 1.0, width: tw, height: th },
+                style: { fills: [], strokes: [], effects: [], cornerRadius: 0, opacity: parseOpacity(style.opacity), clipsContent: false, visible: true, position: 'static', zIndex: 0, overflow: 'visible' },
+                text: { content: tc, fontFamily: (style.fontFamily.split(',')[0] || 'Inter').replace(/['"]/g, '').trim(), fontWeight: parseFW(style.fontWeight, style.fontStyle), fontSize: fs, lineHeight: parseLH(style.lineHeight, fs), letterSpacing: px(style.letterSpacing) || 0, textAlign: mapTA(style.textAlign), textCase: mapTextCase(style.textTransform), textDecoration: mapTextDeco(style.textDecorationLine), color: rgbaToHex(style.color).substring(0, 7), opacity: extractColorOpacity(rgbaToHex(style.color)), width: tw, height: th },
                 imageRef: undefined, svgContent: undefined, children: []
               });
             } catch(e) {}
@@ -430,9 +602,11 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
     const assets = [];
     const seenSrc = new Set();
     function addAsset(src, w, h, rect) {
-      if (!src || src.startsWith('data:image/svg+xml') || seenSrc.has(src) || assets.length >= 120) return;
+      if (!src || src.startsWith('data:image/svg+xml') || seenSrc.has(src) || assets.length >= MAX_ASSETS) return;
       let resolved = src;
-      try { resolved = new URL(src, window.location.href).href; } catch(e) {}
+      if (!src.startsWith('data:')) {
+        try { resolved = new URL(src, window.location.href).href; } catch(e) {}
+      }
       if (seenSrc.has(resolved)) return;
       seenSrc.add(resolved);
       assets.push({
@@ -444,7 +618,7 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
       });
     }
     function walk(el) {
-      if (assets.length >= 120) return;
+      if (assets.length >= MAX_ASSETS) return;
       const tag = el.tagName ? el.tagName.toLowerCase() : '';
       if (SKIP.has(tag)) return;
       if (tag === 'img') {
@@ -453,14 +627,28 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
           const rect = el.getBoundingClientRect();
           addAsset(src, el.naturalWidth || Math.round(rect.width), el.naturalHeight || Math.round(rect.height), rect);
         }
+      } else if (tag === 'canvas') {
+        try {
+          const d = el.toDataURL('image/png');
+          if (d && d.length > 32) {
+            const rect = el.getBoundingClientRect();
+            addAsset(d, Math.round(rect.width), Math.round(rect.height), rect);
+          }
+        } catch(e) {}
+      } else if (tag === 'video') {
+        const rect = el.getBoundingClientRect();
+        if (el.poster) addAsset(el.poster, Math.round(rect.width), Math.round(rect.height), rect);
       } else {
         try {
           const cs = window.getComputedStyle(el);
           if (cs.backgroundImage && cs.backgroundImage !== 'none') {
-            const um = cs.backgroundImage.match(/url\\(["']?([^"'\\)]+)["']?\\)/);
-            if (um && um[1]) {
-              const rect = el.getBoundingClientRect();
-              addAsset(um[1], Math.round(rect.width), Math.round(rect.height), rect);
+            const layers = splitBgLayers(cs.backgroundImage);
+            for (const layer of layers) {
+              const um = layer.match(/url\\(["']?([^"'\\)]+)["']?\\)/);
+              if (um && um[1]) {
+                const rect = el.getBoundingClientRect();
+                addAsset(um[1], Math.round(rect.width), Math.round(rect.height), rect);
+              }
             }
           }
         } catch(e) {}
@@ -473,7 +661,7 @@ const EXTRACTION_SCRIPT: string = `(function extractDesignTree() {
   function collectFonts() {
     const seen = new Set(), fonts = [], all = document.querySelectorAll('*');
     for (const el of Array.from(all)) {
-      const s = window.getComputedStyle(el), family = (s.fontFamily.split(',')[0] || '').replace(/['"]/g, '').trim(), weight = parseFW(s.fontWeight), style = s.fontStyle || 'normal', key = family + '|' + weight + '|' + style;
+      const s = window.getComputedStyle(el), family = (s.fontFamily.split(',')[0] || '').replace(/['"]/g, '').trim(), weight = parseFW(s.fontWeight, s.fontStyle), style = s.fontStyle || 'normal', key = family + '|' + weight + '|' + style;
       if (family && !seen.has(key)) { seen.add(key); fonts.push({ family, weight, style }); }
     }
     return fonts;

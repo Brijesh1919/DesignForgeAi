@@ -199,7 +199,11 @@ export async function buildNodeTreeWithAutoLayout(
       }
     }
   };
-  normalizeTextNodes(figmaNode);
+  // Preserve exact website text sizing configured by determineSizingBehavior;
+  // only run generic post-normalization for non-website nodes.
+  if ((node.layout as any)?.isWebsiteNode !== true) {
+    normalizeTextNodes(figmaNode);
+  }
 
   return figmaNode;
 }
@@ -368,9 +372,10 @@ function configureAutoLayoutRecursively(
       const classification = classifyElement(uiNode, parentUiNode);
       const isAbsoluteOrDecorative = classification === "ABSOLUTE_CHILD" || classification === "DECORATIVE";
       const isWebsiteContainer = (uiNode.layout as any)?.isWebsiteNode === true;
-      const isFullWidth = isWebsiteContainer ? children.length > 0 : uiNode.bounds?.width >= 1200;
+      const isFullWidth = isWebsiteContainer ? false : uiNode.bounds?.width >= 1200;
 
-      if (hasFlowChildren && !isAbsoluteOrDecorative && (parentIsAL || isWebsiteContainer) && isFullWidth) {
+      // Respect explicit direction="NONE" on website containers (e.g. overlapping heroes, grids with spans, carousels)
+      if (hasFlowChildren && !isAbsoluteOrDecorative && parentIsAL && !isWebsiteContainer && isFullWidth) {
         let inferredMode: "VERTICAL" | "HORIZONTAL" = "VERTICAL";
         if (isWebsiteContainer && children.length >= 2) {
           const flowC = children.filter((ch: any) => !("layoutPositioning" in ch && ch.layoutPositioning === "ABSOLUTE"));
@@ -437,7 +442,8 @@ function configureAutoLayoutRecursively(
         for (const child of children) {
           const childUiNode = context.uiNodeMap?.get(child.id);
           const isFixedInCss = childUiNode?.style?.position === "fixed" || childUiNode?.style?.position === "sticky";
-          if (isFixedInCss && "layoutPositioning" in child) {
+          const isFullWidthTopBar = child.width >= frame.width * 0.8 && child.y <= 140;
+          if (isFixedInCss && isFullWidthTopBar && "layoutPositioning" in child) {
             try {
               (child as any).layoutPositioning = "ABSOLUTE";
               child.x = 0;
@@ -450,6 +456,14 @@ function configureAutoLayoutRecursively(
             } catch (childErr) {
               console.warn(`[FIXED NAV] Failed to configure fixed child ${child.name}:`, childErr);
             }
+          } else if (isFixedInCss && "layoutPositioning" in child) {
+            try {
+              (child as any).layoutPositioning = "ABSOLUTE";
+              if (childUiNode) {
+                child.x = childUiNode.bounds.x;
+                child.y = childUiNode.bounds.y;
+              }
+            } catch (_) {}
           }
         }
         if (fixedCount > 0) {
@@ -798,6 +812,12 @@ export async function buildNodeTree(
     figmaNode.opacity = node.style.opacity;
   }
 
+  if ("rotation" in figmaNode && typeof (node.style as any)?.rotation === "number" && (node.style as any).rotation !== 0) {
+    try {
+      (figmaNode as any).rotation = -(node.style as any).rotation;
+    } catch { }
+  }
+
   // Set constraints (only for nodes in non-auto-layout parents)
   if ("constraints" in figmaNode && context.settings?.generateConstraints === true) {
     try {
@@ -908,11 +928,12 @@ async function buildFrame(
   // Apply fills
   frame.fills = buildFills(node.style.fills);
 
+  const frameScaleMode: "FILL" | "FIT" = (node.style as any)?.objectFit === "contain" ? "FIT" : "FILL";
   if (node.imageRef && context.imageAssets.has(node.imageRef)) {
     const imageData = context.imageAssets.get(node.imageRef)!;
-    await insertImage(frame, imageData, context.debugMode);
+    await insertImage(frame, imageData, context.debugMode, frameScaleMode);
   } else if ((node as any).imageUrl) {
-    await insertImageFromUrl(frame, (node as any).imageUrl, context.debugMode);
+    await insertImageFromUrl(frame, (node as any).imageUrl, context.debugMode, frameScaleMode);
   }
 
   // Apply corner radius
@@ -1115,14 +1136,30 @@ async function buildImageFrame(
   frame.resize(Math.max(1, node.bounds.width), Math.max(1, node.bounds.height));
   applyCornerRadius(frame, node.style.cornerRadius);
 
+  // Preserve underlying solid background behind transparent PNGs / logos
+  if (node.style.fills && node.style.fills.length > 0) {
+    frame.fills = buildFills(node.style.fills);
+  }
+
+  const imgScaleMode: "FILL" | "FIT" = (node.style as any)?.objectFit === "contain" ? "FIT" : "FILL";
   if (node.imageRef && context.imageAssets.has(node.imageRef)) {
     const imageData = context.imageAssets.get(node.imageRef)!;
-    await insertImage(frame, imageData, context.debugMode);
+    await insertImage(frame, imageData, context.debugMode, imgScaleMode);
   } else if ((node as any).imageUrl) {
-    await insertImageFromUrl(frame, (node as any).imageUrl, context.debugMode);
+    await insertImageFromUrl(frame, (node as any).imageUrl, context.debugMode, imgScaleMode);
   } else {
     console.log(`[ImageFallback] Missing image source: ${node.name || node.type}`);
     frame.fills = [createSolidPaint("#E0E0E0")];
+  }
+
+  if (node.style.strokes && node.style.strokes.length > 0) {
+    frame.strokes = node.style.strokes.map((s: any) => createSolidPaint(s.color, s.opacity));
+    frame.strokeWeight = node.style.strokes[0]?.weight || 1;
+    frame.strokeAlign = (node.style.strokes[0]?.position || "INSIDE") as "INSIDE" | "OUTSIDE" | "CENTER";
+  }
+
+  if (node.style.effects && node.style.effects.length > 0) {
+    frame.effects = buildEffects(node.style.effects, node.name);
   }
 
   frame.clipsContent = true;

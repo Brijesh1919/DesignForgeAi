@@ -16,12 +16,12 @@ import type { DesignAnalysis, UINode, LayoutDirection, Alignment } from "../../s
 // dependency, to keep the new feature fully isolated.
 
 interface WNodeBounds { x: number; y: number; width: number; height: number; }
-interface WNodeFill { type: string; color?: string; opacity?: number; gradientStops?: any[]; }
+interface WNodeFill { type: string; color?: string; opacity?: number; rawGradient?: string; gradientStops?: any[]; }
 interface WNodeStroke { color: string; opacity: number; weight: number; weights?: any; position: string; }
 interface WNodeEffect { type: string; color?: string; offsetX?: number; offsetY?: number; blur?: number; spread?: number; opacity?: number; radius?: number; visible: boolean; }
 interface WNodeText { content: string; fontFamily: string; fontWeight: string; fontSize: number; lineHeight?: number; letterSpacing: number; textAlign: string; textCase: string; textDecoration: string; color: string; opacity: number; width: number; height: number; }
 interface WNodeLayout { display: string; direction: string; flexDirection: string; justifyContent: string; alignItems: string; flexWrap: string; gap: number; rowGap: number; columnGap: number; paddingTop: number; paddingRight: number; paddingBottom: number; paddingLeft: number; marginTop: number; marginRight: number; marginBottom: number; marginLeft: number; flexGrow: number; flexShrink: number; alignSelf: string; gridTemplateColumns?: string; }
-interface WNodeStyle { fills: WNodeFill[]; strokes: WNodeStroke[]; effects: WNodeEffect[]; cornerRadius: number | { topLeft: number; topRight: number; bottomRight: number; bottomLeft: number }; opacity: number; clipsContent: boolean; visible: boolean; position: string; zIndex: number; overflow: string; objectFit?: string; transform?: string; }
+interface WNodeStyle { fills: WNodeFill[]; strokes: WNodeStroke[]; effects: WNodeEffect[]; cornerRadius: number | { topLeft: number; topRight: number; bottomRight: number; bottomLeft: number }; opacity: number; clipsContent: boolean; visible: boolean; position: string; zIndex: number; overflow: string; objectFit?: string; transform?: string; rotation?: number; }
 
 interface WebsiteNode {
   id: string; type: string; tagName: string; name: string;
@@ -72,13 +72,13 @@ function countGridColumns(colsStr?: string): number {
   if (!cols || cols === "none") return 0;
   // Match repeat(N, ...)
   const repMatch = cols.match(/^repeat\(\s*(\d+)\s*,/i);
-  if (repMatch) return Math.max(1, parseInt(repMatch[1], 10));
+  if (repMatch && repMatch[1]) return Math.max(1, parseInt(repMatch[1], 10));
   // Split top-level spaces ignoring spaces inside parentheses like minmax(0px, 1fr)
   let count = 0;
   let depth = 0;
   let inToken = false;
   for (let i = 0; i < cols.length; i++) {
-    const ch = cols[i];
+    const ch = cols.charAt(i);
     if (ch === "(") depth++;
     else if (ch === ")") depth = Math.max(0, depth - 1);
     if (depth === 0 && /\s/.test(ch)) {
@@ -89,6 +89,94 @@ function countGridColumns(colsStr?: string): number {
     }
   }
   return count;
+}
+
+/**
+ * Checks whether a set of flow nodes forms clean, non-overlapping visual rows
+ * (returns row buckets top-to-bottom, each sorted left-to-right; or null if 2D overlapping / masonry).
+ */
+function groupNodesIntoCleanRows<T extends { bounds: WNodeBounds; style?: any }>(
+  flowNodes: T[]
+): T[][] | null {
+  if (!flowNodes || flowNodes.length === 0) return [];
+  const sorted = [...flowNodes].sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x);
+  const rows: Array<{ items: T[]; minY: number; maxY: number }> = [];
+
+  for (const item of sorted) {
+    if ((item.style as any)?.rotation && Math.abs((item.style as any).rotation) >= 1) {
+      return null;
+    }
+    const iTop = item.bounds.y;
+    const iBot = item.bounds.y + item.bounds.height;
+    const iH = Math.max(1, item.bounds.height);
+    let placed = false;
+
+    for (const row of rows) {
+      const overlap = Math.min(row.maxY, iBot) - Math.max(row.minY, iTop);
+      const rowH = Math.max(1, row.maxY - row.minY);
+      if (overlap >= Math.min(iH, rowH) * 0.35) {
+        row.items.push(item);
+        row.minY = Math.min(row.minY, iTop);
+        row.maxY = Math.max(row.maxY, iBot);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      rows.push({ items: [item], minY: iTop, maxY: iBot });
+    }
+  }
+
+  // Verify no vertical overlap between consecutive rows (e.g. masonry grid-row span)
+  for (let r = 0; r < rows.length - 1; r++) {
+    const curr = rows[r]!;
+    const next = rows[r + 1]!;
+    if (next.minY < curr.maxY - 8) {
+      return null;
+    }
+  }
+
+  // Sort items within each row left-to-right and check no horizontal collisions
+  const result: T[][] = [];
+  for (const row of rows) {
+    row.items.sort((a, b) => a.bounds.x - b.bounds.x);
+    for (let i = 0; i < row.items.length - 1; i++) {
+      const a = row.items[i]!;
+      const b = row.items[i + 1]!;
+      if (b.bounds.x < a.bounds.x + a.bounds.width - 8) {
+        return null;
+      }
+    }
+    result.push(row.items);
+  }
+  return result;
+}
+
+function isCleanLinearAxis<T extends { bounds: WNodeBounds; style?: any }>(
+  flowNodes: T[],
+  axis: "HORIZONTAL" | "VERTICAL"
+): boolean {
+  if (flowNodes.length <= 1) {
+    return !flowNodes.some((n) => (n.style as any)?.rotation && Math.abs((n.style as any).rotation) >= 1);
+  }
+  const sorted = [...flowNodes].sort((a, b) =>
+    axis === "HORIZONTAL" ? a.bounds.x - b.bounds.x : a.bounds.y - b.bounds.y
+  );
+  for (let i = 0; i < sorted.length; i++) {
+    const curr = sorted[i]!;
+    if ((curr.style as any)?.rotation && Math.abs((curr.style as any).rotation) >= 1) {
+      return false;
+    }
+    if (i < sorted.length - 1) {
+      const next = sorted[i + 1]!;
+      if (axis === "HORIZONTAL") {
+        if (next.bounds.x < curr.bounds.x + curr.bounds.width - 8) return false;
+      } else {
+        if (next.bounds.y < curr.bounds.y + curr.bounds.height - 8) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function createSpacerNode(axis: "VERTICAL" | "HORIZONTAL", size: number, xPos = 0, yPos = 0, grow = 0): UINode {
@@ -245,12 +333,15 @@ function convertNode(
   let itemSpacing = 0;
   let alignment: Alignment = "TOP_LEFT";
 
-  let forcedMultiRowWrap = false;
+  let useNestedGridRows = false;
   let effectiveJc = l.justifyContent;
 
   if (tagLower === "body" || tagLower === "html" || tagLower === "main") {
-    // Root block containers in HTML flow are strictly VERTICAL
-    if (!isFlex || (l.flexDirection || "").includes("column")) {
+    // Root block containers in HTML flow are strictly VERTICAL when non-overlapping
+    const rootFlow = (node.children || []).filter(
+      (c) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed"
+    );
+    if ((!isFlex || (l.flexDirection || "").includes("column")) && isCleanLinearAxis(rootFlow, "VERTICAL")) {
       direction = "VERTICAL";
     }
   } else if (options.createAutoLayout) {
@@ -272,22 +363,6 @@ function convertNode(
       (c) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed"
     );
 
-    // Inline multi-row grid detection: if block container arranges multiple rows of side-by-side cards, wrap horizontally instead of dropping to NONE
-    let isMultiColumn = false;
-    if (!isFlex && !isGrid && flowRawChildren.length >= 3) {
-      const r0 = flowRawChildren[0];
-      const r1 = flowRawChildren[1];
-      const firstRowHorizontal =
-        r0 && r1 && (r1.bounds.x >= r0.bounds.x + r0.bounds.width - 6) && Math.abs(r1.bounds.y - r0.bounds.y) < Math.max(r0.bounds.height, r1.bounds.height) * 0.7;
-      if (firstRowHorizontal) {
-        const yBuckets = new Set<number>();
-        for (const c of flowRawChildren) yBuckets.add(Math.round((c.bounds?.y || 0) / 25) * 25);
-        if (yBuckets.size >= 2) {
-          isMultiColumn = true;
-        }
-      }
-    }
-
     // Carousel / slider track detection (e.g. slick, swiper, negative-offset marquee sliders)
     const nameLower = (node.name || "").toLowerCase();
     const isCarouselOrSlider =
@@ -304,59 +379,68 @@ function convertNode(
       !isFlex &&
       flowRawChildren.some((c, idx) => idx > 0 && c.bounds.y > (flowRawChildren[idx - 1]?.bounds.y || 0) + 6 && c.bounds.x < (flowRawChildren[idx - 1]?.bounds.x || 0));
 
-    if (isCollapsedStub || isCarouselOrSlider || hasInlineWrapProse) {
+    const hasRotatedSelf = Boolean(node.style?.rotation && Math.abs(node.style.rotation) >= 1);
+
+    if (isCollapsedStub || isCarouselOrSlider || hasInlineWrapProse || hasRotatedSelf || flowRawChildren.length === 0) {
       direction = "NONE";
-    } else if (isMultiColumn) {
-      direction = "HORIZONTAL";
-      forcedMultiRowWrap = true;
     } else if (isGrid) {
-      // Determine CSS Grid direction by analyzing columns and in-flow child positions
-      const numCols = countGridColumns(l.gridTemplateColumns);
-      let isVisuallyVertical = numCols === 1;
-
-      if (flowRawChildren.length >= 2) {
-        const c0 = flowRawChildren[0];
-        const c1 = flowRawChildren[1];
-        if (c0 && c1) {
-          const dx = Math.abs(c1.bounds.x - c0.bounds.x);
-          const dy = Math.abs(c1.bounds.y - c0.bounds.y);
-          if (dy > 15 && dx < 25) {
-            isVisuallyVertical = true;
-          } else if (dx > 15 && dy < 25) {
-            isVisuallyVertical = false;
-          }
-        }
-      }
-
-      direction = isVisuallyVertical ? "VERTICAL" : "HORIZONTAL";
-      itemSpacing = direction === "HORIZONTAL" ? clampNum(l.columnGap || l.gap, 0, 1000, 0) : clampNum(l.rowGap || l.gap, 0, 1000, 0);
-      alignment = mapAlignment(l.justifyContent || "flex-start", l.alignItems || "flex-start");
-    } else if (isFlex) {
-      if ((l.flexDirection || "").includes("column")) {
+      const cleanRows = groupNodesIntoCleanRows(flowRawChildren);
+      if (!cleanRows) {
+        // Overlapping / masonry grid with row spans -> keep exact coordinates!
+        direction = "NONE";
+      } else if (cleanRows.length >= 2 && cleanRows.some((r) => r.length >= 2)) {
+        // Multi-row grid: build VERTICAL container with nested HORIZONTAL Row frames (zero WRAP drift!)
         direction = "VERTICAL";
-      } else if ((l.flexDirection || "").includes("row")) {
+        useNestedGridRows = true;
+        itemSpacing = clampNum(l.rowGap || l.gap, 0, 1000, 0);
+        alignment = mapAlignment("flex-start", l.alignItems || "flex-start");
+      } else if (cleanRows.length === 1 && (cleanRows[0]?.length || 0) >= 2) {
         direction = "HORIZONTAL";
-      } else if (flowRawChildren.length >= 2) {
-        const c0 = flowRawChildren[0];
-        const c1 = flowRawChildren[1];
-        if (c0 && c1 && Math.abs(c1.bounds.y - c0.bounds.y) > 15 && Math.abs(c1.bounds.x - c0.bounds.x) < 25) {
-          direction = "VERTICAL";
-        } else {
-          direction = "HORIZONTAL";
-        }
+        itemSpacing = clampNum(l.columnGap || l.gap, 0, 1000, 0);
+        alignment = mapAlignment(l.justifyContent || "flex-start", l.alignItems || "flex-start");
       } else {
-        direction = "HORIZONTAL";
+        direction = "VERTICAL";
+        itemSpacing = clampNum(l.rowGap || l.gap, 0, 1000, 0);
+        alignment = mapAlignment(l.justifyContent || "flex-start", l.alignItems || "flex-start");
       }
-      itemSpacing = direction === "HORIZONTAL" ? clampNum(l.columnGap || l.gap, 0, 1000, 0) : clampNum(l.rowGap || l.gap, 0, 1000, 0);
-      alignment = mapAlignment(l.justifyContent || "flex-start", l.alignItems || "flex-start");
-    } else if (l.direction !== "NONE") {
-      direction = l.direction as LayoutDirection;
-    } else if (type === "FRAME" && node.children && node.children.length > 0) {
-      // Ensure non-empty container frames get Auto Layout so no normal frames sit mid-tree breaking structure
-      direction =
-        l.display === "inline" || l.display === "inline-block" || tagLower === "a" || tagLower === "button" || tagLower === "label"
-          ? "HORIZONTAL"
-          : "VERTICAL";
+    } else if (isFlex) {
+      const cleanRows = groupNodesIntoCleanRows(flowRawChildren);
+      const isCol = (l.flexDirection || "").includes("column");
+      if (isCol) {
+        direction = isCleanLinearAxis(flowRawChildren, "VERTICAL") ? "VERTICAL" : "NONE";
+      } else if ((l.flexWrap || "").includes("wrap") && cleanRows && cleanRows.length >= 2 && cleanRows.some((r) => r.length >= 2)) {
+        // Wrapped flex rows -> convert cleanly to VERTICAL stack of HORIZONTAL Row frames
+        direction = "VERTICAL";
+        useNestedGridRows = true;
+        itemSpacing = clampNum(l.rowGap || l.gap, 0, 1000, 0);
+      } else if (cleanRows && cleanRows.length === 1) {
+        direction = "HORIZONTAL";
+      } else if (isCleanLinearAxis(flowRawChildren, "VERTICAL")) {
+        direction = "VERTICAL";
+      } else if (isCleanLinearAxis(flowRawChildren, "HORIZONTAL")) {
+        direction = "HORIZONTAL";
+      } else {
+        direction = "NONE";
+      }
+      if (direction !== "NONE" && !useNestedGridRows) {
+        itemSpacing = direction === "HORIZONTAL" ? clampNum(l.columnGap || l.gap, 0, 1000, 0) : clampNum(l.rowGap || l.gap, 0, 1000, 0);
+        alignment = mapAlignment(l.justifyContent || "flex-start", l.alignItems || "flex-start");
+      }
+    } else if (type === "FRAME" && flowRawChildren.length > 0) {
+      // Selective Auto Layout for block containers: ONLY enable if children form clean non-overlapping rows/stacks!
+      const cleanRows = groupNodesIntoCleanRows(flowRawChildren);
+      if (!cleanRows) {
+        direction = "NONE";
+      } else if (cleanRows.length === 1 && (cleanRows[0]?.length || 0) >= 2) {
+        direction = "HORIZONTAL";
+      } else if (cleanRows.length >= 2 && cleanRows.some((r) => r.length >= 2)) {
+        direction = "VERTICAL";
+        useNestedGridRows = true;
+      } else if (isCleanLinearAxis(flowRawChildren, "VERTICAL")) {
+        direction = "VERTICAL";
+      } else {
+        direction = "NONE";
+      }
     }
   }
 
@@ -414,21 +498,7 @@ function convertNode(
   const flowInputChildren = (node.children || []).filter(
     (c) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed"
   );
-  const colsCount = countGridColumns(l.gridTemplateColumns);
-  const numFlowChildren = flowInputChildren.length;
-  const isMultiRowGrid = isGrid && colsCount > 1 && numFlowChildren > colsCount;
-  let doesFlexActuallyWrap = false;
-  if (l.flexWrap === "wrap" && direction === "HORIZONTAL" && flowInputChildren.length >= 2) {
-    for (let i = 1; i < flowInputChildren.length; i++) {
-      const prev = flowInputChildren[i - 1];
-      const curr = flowInputChildren[i];
-      if (curr?.bounds && prev?.bounds && curr.bounds.y > prev.bounds.y + 15 && curr.bounds.x < prev.bounds.x) {
-        doesFlexActuallyWrap = true;
-        break;
-      }
-    }
-  }
-  const shouldWrap = (doesFlexActuallyWrap || isMultiRowGrid || forcedMultiRowWrap) && direction === "HORIZONTAL";
+  const shouldWrap = false; // Multi-row grids & wrapped rows now use clean nested Row frames instead of fragile WRAP!
 
   if (options.createAutoLayout && direction !== "NONE") {
     if (depth === 0) {
@@ -565,80 +635,77 @@ function convertNode(
       }
     }
 
-    // 2. Group mixed side-by-side inline rows inside VERTICAL non-flex/non-grid containers so buttons/badges don't stack vertically
-    if (direction === "VERTICAL" && !shouldWrap && !isFlex && !isGrid) {
+    // 2. Group multi-row grids / wrapped rows / side-by-side inline rows into clean HORIZONTAL Row frames inside VERTICAL containers
+    if (direction === "VERTICAL" && (useNestedGridRows || (!isFlex && !isGrid))) {
       const groupedChildren: UINode[] = [];
-      let idx = 0;
-      while (idx < children.length) {
-        const curr = children[idx]!;
-        const currAbs = (curr.style as any)?.position === "absolute" || (curr.style as any)?.position === "fixed";
-        if (currAbs) {
-          groupedChildren.push(curr);
-          idx++;
-          continue;
-        }
-        const rowRun: UINode[] = [curr];
-        let j = idx + 1;
-        while (j < children.length) {
-          const nxt = children[j]!;
-          const nxtAbs = (nxt.style as any)?.position === "absolute" || (nxt.style as any)?.position === "fixed";
-          if (nxtAbs) break;
-          const prevInRow = rowRun[rowRun.length - 1]!;
-          const overlapY =
-            Math.min(prevInRow.bounds.y + prevInRow.bounds.height, nxt.bounds.y + nxt.bounds.height) -
-            Math.max(prevInRow.bounds.y, nxt.bounds.y);
-          const minH = Math.max(1, Math.min(prevInRow.bounds.height, nxt.bounds.height));
-          const sideBySide = nxt.bounds.x >= prevInRow.bounds.x + prevInRow.bounds.width - 6;
-          if (overlapY >= minH * 0.35 && sideBySide) {
-            rowRun.push(nxt);
-            j++;
-          } else {
-            break;
+      const rowGroups = groupNodesIntoCleanRows(
+        children.filter((c) => (c.style as any)?.position !== "absolute" && (c.style as any)?.position !== "fixed")
+      );
+      const absChildren = children.filter(
+        (c) => (c.style as any)?.position === "absolute" || (c.style as any)?.position === "fixed"
+      );
+
+      if (rowGroups && (useNestedGridRows || rowGroups.some((r) => r.length >= 2 && r.length < children.length))) {
+        const colSpacingHint = clampNum(l.columnGap || l.gap, 0, 500, 0);
+        for (const rowRun of rowGroups) {
+          if (rowRun.length >= 2) {
+            const minX = Math.min(...rowRun.map((r) => r.bounds.x));
+            const minY = Math.min(...rowRun.map((r) => r.bounds.y));
+            const maxR = Math.max(...rowRun.map((r) => r.bounds.x + r.bounds.width));
+            const maxB = Math.max(...rowRun.map((r) => r.bounds.y + r.bounds.height));
+            const rowGaps: number[] = [];
+            for (let k = 0; k < rowRun.length - 1; k++) {
+              rowGaps.push(Math.max(0, Math.round(rowRun[k + 1]!.bounds.x - (rowRun[k]!.bounds.x + rowRun[k]!.bounds.width))));
+            }
+            const minRowG = rowGaps.length > 0 ? Math.min(...rowGaps) : 0;
+            const maxRowG = rowGaps.length > 0 ? Math.max(...rowGaps) : 0;
+            const avgRowGap = rowGaps.length > 0 ? Math.round(rowGaps.reduce((s, v) => s + v, 0) / rowGaps.length) : colSpacingHint;
+            const useUniformRowGap = colSpacingHint > 0 ? colSpacingHint : (maxRowG - minRowG <= 8 ? avgRowGap : 0);
+
+            let rowNodes: UINode[] = rowRun;
+            if (useUniformRowGap === 0 && rowGaps.some((g) => g > 0)) {
+              const spacedRow: UINode[] = [];
+              for (let k = 0; k < rowRun.length; k++) {
+                spacedRow.push(rowRun[k]!);
+                if (k < rowGaps.length && (rowGaps[k] || 0) >= 2) {
+                  spacedRow.push(createSpacerNode("HORIZONTAL", rowGaps[k]!, rowRun[k]!.bounds.x + rowRun[k]!.bounds.width, rowRun[k]!.bounds.y, 0));
+                }
+              }
+              rowNodes = spacedRow;
+            }
+
+            groupedChildren.push({
+              type: "FRAME",
+              name: "Row",
+              role: "div",
+              bounds: { x: minX, y: minY, width: Math.max(1, maxR - minX), height: Math.max(1, maxB - minY) },
+              layout: {
+                direction: "HORIZONTAL",
+                primaryAxisSizing: "FIXED",
+                counterAxisSizing: "AUTO",
+                paddingTop: 0,
+                paddingRight: 0,
+                paddingBottom: 0,
+                paddingLeft: 0,
+                itemSpacing: clampNum(useUniformRowGap, 0, 500, 0),
+                counterAxisSpacing: 0,
+                alignment: "TOP_LEFT",
+                wrap: false,
+                justifyContent: "flex-start",
+                alignItems: l.alignItems || "stretch",
+                isWebsiteNode: true,
+              } as any,
+              childLayout: { layoutAlign: "INHERIT", layoutGrow: 0 },
+              constraints: { horizontal: "LEFT", vertical: "TOP" },
+              style: { fills: [], strokes: [], effects: [], cornerRadius: 0, opacity: 1, clipsContent: false, visible: true, position: "static", zIndex: 0 } as any,
+              children: rowNodes,
+            } as any);
+          } else if (rowRun[0]) {
+            groupedChildren.push(rowRun[0]);
           }
         }
-        if (rowRun.length >= 2 && rowRun.length < children.length) {
-          const minX = Math.min(...rowRun.map((r) => r.bounds.x));
-          const minY = Math.min(...rowRun.map((r) => r.bounds.y));
-          const maxR = Math.max(...rowRun.map((r) => r.bounds.x + r.bounds.width));
-          const maxB = Math.max(...rowRun.map((r) => r.bounds.y + r.bounds.height));
-          const rowGaps: number[] = [];
-          for (let k = 0; k < rowRun.length - 1; k++) {
-            rowGaps.push(Math.max(0, Math.round(rowRun[k + 1]!.bounds.x - (rowRun[k]!.bounds.x + rowRun[k]!.bounds.width))));
-          }
-          const avgRowGap = rowGaps.length > 0 ? Math.round(rowGaps.reduce((s, v) => s + v, 0) / rowGaps.length) : 8;
-          groupedChildren.push({
-            type: "FRAME",
-            name: "Row",
-            role: "div",
-            bounds: { x: minX, y: minY, width: Math.max(1, maxR - minX), height: Math.max(1, maxB - minY) },
-            layout: {
-              direction: "HORIZONTAL",
-              primaryAxisSizing: "AUTO",
-              counterAxisSizing: "AUTO",
-              paddingTop: 0,
-              paddingRight: 0,
-              paddingBottom: 0,
-              paddingLeft: 0,
-              itemSpacing: clampNum(avgRowGap, 0, 500, 0),
-              counterAxisSpacing: 0,
-              alignment: "CENTER_LEFT",
-              wrap: false,
-              justifyContent: "flex-start",
-              alignItems: "center",
-              isWebsiteNode: true,
-            } as any,
-            childLayout: { layoutAlign: "INHERIT", layoutGrow: 0 },
-            constraints: { horizontal: "LEFT", vertical: "TOP" },
-            style: { fills: [], strokes: [], effects: [], cornerRadius: 0, opacity: 1, clipsContent: false, visible: true, position: "static", zIndex: 0 } as any,
-            children: rowRun,
-          } as any);
-          idx = j;
-        } else {
-          groupedChildren.push(curr);
-          idx++;
-        }
+        children = [...absChildren, ...groupedChildren];
       }
-      children = groupedChildren;
     }
 
     const flowChildren = children.filter(
@@ -827,6 +894,8 @@ function convertNode(
       position: node.style.position || "static",
       zIndex: node.style.zIndex || 0,
       textAlign: (node.style as any).textAlign,
+      objectFit: node.style.objectFit,
+      rotation: node.style.rotation,
     } as any,
     text,
     imageRef,
@@ -846,7 +915,11 @@ function mapFill(fill: WNodeFill): any {
   }
   if (fill.type === "GRADIENT_LINEAR" || fill.type === "GRADIENT_RADIAL") {
     if (!fill.gradientStops || fill.gradientStops.length < 2) return null;
-    return { type: fill.type, gradientStops: fill.gradientStops };
+    return {
+      type: fill.type,
+      ...(fill.rawGradient ? { rawGradient: fill.rawGradient } : {}),
+      gradientStops: fill.gradientStops,
+    };
   }
   return null;
 }

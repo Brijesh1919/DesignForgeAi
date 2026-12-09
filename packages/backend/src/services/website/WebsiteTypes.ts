@@ -27,6 +27,7 @@ export interface WebsiteNodeFill {
   type:           "SOLID" | "GRADIENT_LINEAR" | "GRADIENT_RADIAL";
   color?:         string;
   opacity?:       number;
+  rawGradient?:   string;
   gradientStops?: Array<{ position: number; color: string; opacity: number }>;
 }
 
@@ -62,7 +63,7 @@ export interface WebsiteNodeText {
   lineHeight?:    number;
   letterSpacing:  number;
   textAlign:      "LEFT" | "CENTER" | "RIGHT" | "JUSTIFY";
-  textCase:       "ORIGINAL" | "UPPER" | "LOWER";
+  textCase:       "ORIGINAL" | "UPPER" | "LOWER" | "TITLE";
   textDecoration: "NONE" | "UNDERLINE" | "STRIKETHROUGH";
   color:          string;
   opacity:        number;
@@ -85,7 +86,7 @@ export interface WebsiteNodeStyle {
   cornerRadius: number | WebsiteNodeCornerRadius;
   opacity: number; clipsContent: boolean; visible: boolean;
   position: string; zIndex: number; overflow: string;
-  objectFit?: string; transform?: string;
+  objectFit?: string; transform?: string; rotation?: number;
 }
 
 export type WebsiteNodeType = "FRAME" | "TEXT" | "IMAGE" | "VECTOR" | "UNKNOWN";

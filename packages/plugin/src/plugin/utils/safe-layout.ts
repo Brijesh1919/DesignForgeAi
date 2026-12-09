@@ -262,9 +262,15 @@ export function classifyElement(node: any, parent: any): AutoLayoutClassificatio
   const nameLower = (node.name || "").toLowerCase();
   const roleLower = (node.role || "").toLowerCase();
   const position = node.style?.position || "";
+  const isWebsiteNode = node.layout?.isWebsiteNode === true;
+  const hasAnyChildren = Array.isArray(node.children) && node.children.length > 0;
 
   // 1. ABSOLUTE_CHILD
-  if (position === "absolute" || position === "fixed" || nameLower.includes("glow") || nameLower.includes("decorative") || nameLower.includes("blob")) {
+  if (
+    position === "absolute" ||
+    position === "fixed" ||
+    (!isWebsiteNode && (nameLower.includes("glow") || nameLower.includes("decorative") || nameLower.includes("blob")))
+  ) {
     return "ABSOLUTE_CHILD";
   }
 
@@ -274,26 +280,30 @@ export function classifyElement(node: any, parent: any): AutoLayoutClassificatio
   }
 
   // 3. DECORATIVE / VECTOR / ICON (FIXED)
+  // For Website nodes, never treat containers with children as decorative just from class names!
   if (
     typeLower === "icon" ||
     node.iconName ||
-    nameLower.includes("icon") ||
     typeLower === "svg" ||
     typeLower === "vector" ||
     typeLower === "ellipse" ||
     typeLower === "line" ||
-    nameLower.includes("avatar") ||
-    nameLower.includes("logo-icon") ||
-    nameLower.includes("logomark") ||
-    nameLower.includes("illustration") ||
-    nameLower.includes("chart") ||
-    nameLower.includes("graph") ||
-    nameLower.includes("metric") ||
-    nameLower.includes("divider") ||
-    nameLower.includes("glow") ||
-    nameLower.includes("blob") ||
     typeLower === "image" ||
-    nameLower.includes("photo")
+    (!isWebsiteNode && (
+      nameLower.includes("icon") ||
+      nameLower.includes("avatar") ||
+      nameLower.includes("logo-icon") ||
+      nameLower.includes("logomark") ||
+      nameLower.includes("illustration") ||
+      nameLower.includes("chart") ||
+      nameLower.includes("graph") ||
+      nameLower.includes("metric") ||
+      nameLower.includes("divider") ||
+      nameLower.includes("glow") ||
+      nameLower.includes("blob") ||
+      nameLower.includes("photo")
+    )) ||
+    (isWebsiteNode && !hasAnyChildren && (nameLower.includes("divider") || nameLower.includes("spacer")))
   ) {
     return "DECORATIVE";
   }
@@ -435,14 +445,14 @@ export function determineSizingBehavior(
       const fs = Number(element.text?.fontSize) || 14;
       const lh = Number(element.text?.lineHeight) || fs * 1.25;
       const tAlign = String(element.text?.textAlign || "LEFT").toUpperCase();
-      const isMulti = sourceHeight > lh * 1.4 || String(element.text?.content || "").includes("\n");
+      const isMulti = sourceHeight > lh * 1.45 || String(element.text?.content || "").includes("\n");
       let hMode: "FILL" | "HUG" | "FIXED" = "HUG";
       if (!parentIsAutoLayout) {
         hMode = "FIXED";
       } else if (parentLayoutMode === "VERTICAL") {
         if (element.childLayout?.layoutAlign === "STRETCH" || widthRatio >= 0.78) {
-          hMode = isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED" ? "FILL" : "HUG";
-        } else if (isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED") {
+          hMode = isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED" ? "FILL" : "FIXED";
+        } else if (isMulti || tAlign === "CENTER" || tAlign === "RIGHT" || tAlign === "JUSTIFIED" || sourceWidth >= 140) {
           hMode = sourceWidth > 20 ? "FIXED" : "HUG";
         }
       } else if (parentLayoutMode === "HORIZONTAL") {

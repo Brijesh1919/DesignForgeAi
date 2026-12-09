@@ -89,52 +89,70 @@ export async function renderAndExtractWebsite(
         );
       } catch (_) {}
 
-      // Best-effort wait for network idle (capped at 2s)
+      // Best-effort wait for network idle (capped at 4s)
       try {
-        await page.waitForLoadState("networkidle", { timeout: 2_000 });
+        await page.waitForLoadState("networkidle", { timeout: 4_000 });
       } catch (_) {}
 
       console.log(`[WebsiteToFigma] Rendering page - waiting for fonts...`);
       await page.evaluate(
         `Promise.race([
           document.fonts ? document.fonts.ready : Promise.resolve(),
-          new Promise(r => setTimeout(r, 3500))
+          new Promise(r => setTimeout(r, 4500))
         ])`
       ).catch(() => {});
 
-      // Trigger lazy-loaded images & IntersectionObservers across viewport
-      console.log(`[WebsiteToFigma] Scrolling page to trigger lazy-loaded images...`);
+      // Promote lazy-loaded attributes so offscreen images begin loading immediately
+      await page.evaluate(`(() => {
+        for (const img of Array.from(document.images)) {
+          try {
+            if (img.loading === 'lazy') img.loading = 'eager';
+            const lazySrc = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original');
+            if (lazySrc && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:image/gif'))) {
+              img.setAttribute('src', lazySrc);
+            }
+          } catch (_) {}
+        }
+      })()`).catch(() => {});
+
+      // Trigger lazy-loaded images, IntersectionObservers & scroll-reveal sections across viewport
+      console.log(`[WebsiteToFigma] Scrolling page to trigger lazy-loaded images & scroll reveals...`);
       await page.evaluate(`(async () => {
         await new Promise((resolve) => {
           let totalHeight = 0;
-          const distance = 600;
+          const distance = Math.max(450, Math.round(window.innerHeight * 0.75));
           const timer = setInterval(() => {
             const scrollHeight = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
             window.scrollBy(0, distance);
             totalHeight += distance;
-            if (totalHeight >= scrollHeight || totalHeight > 16000) {
+            if (totalHeight >= scrollHeight || totalHeight > 32000) {
               clearInterval(timer);
-              window.scrollTo(0, 0);
-              setTimeout(resolve, 250);
+              setTimeout(() => {
+                window.scrollTo(0, 0);
+                setTimeout(resolve, 350);
+              }, 200);
             }
-          }, 35);
+          }, 55);
         });
       })()`).catch(() => {});
 
-      // Wait for visible images with a 3s cap
+      // Wait for visible images to load & decode (capped at 5s)
       console.log(`[WebsiteToFigma] Waiting for images...`);
       await page.evaluate(
         `Promise.race([
-          Promise.all(Array.from(document.images).slice(0, 120).map(img =>
-            img.complete
-              ? Promise.resolve()
-              : new Promise(resolve => {
-                  img.addEventListener('load', resolve, { once: true });
-                  img.addEventListener('error', resolve, { once: true });
-                  setTimeout(resolve, 2500);
-                })
-          )),
-          new Promise(r => setTimeout(r, 3200))
+          Promise.all(Array.from(document.images).slice(0, 250).map(async (img) => {
+            if (!img.complete) {
+              await new Promise(resolve => {
+                img.addEventListener('load', resolve, { once: true });
+                img.addEventListener('error', resolve, { once: true });
+                setTimeout(resolve, 3500);
+              });
+            }
+            if (typeof img.decode === 'function') {
+              await img.decode().catch(() => {});
+            }
+          })),
+          new Promise(r => setTimeout(r, 5000))
         ])`
       ).catch(() => {});
 
