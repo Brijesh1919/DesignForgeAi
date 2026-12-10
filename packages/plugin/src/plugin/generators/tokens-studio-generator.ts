@@ -317,7 +317,7 @@ export async function scanDesignTokensFromNode(
               usageCount: 1,
             });
           }
-        } catch {}
+        } catch { }
       }
 
       // 3. Auto-Layout Spacing & Padding
@@ -628,7 +628,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
               colorVar
             );
             paintStyle.paints = [boundPaint, ...paintStyle.paints.slice(1)];
-          } catch {}
+          } catch { }
         }
       }
     }
@@ -667,7 +667,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                 try {
                   await (node as any).setFillStyleIdAsync(matchedPaintStyle.id);
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               } else if (matchedColorVar) {
                 try {
                   const newFills = fills.map((p) => {
@@ -680,7 +680,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                   });
                   (node as any).fills = newFills;
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               }
             } else if (!hasMediaPaint && visiblePaints.length > 1 && varMaps?.colorVariablesByHex.size) {
               // Bind variables only on solid paints while leaving gradients untouched
@@ -701,7 +701,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                   (node as any).fills = newFills;
                   boundAnyOnNode = true;
                 }
-              } catch {}
+              } catch { }
             }
           }
 
@@ -725,7 +725,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                 try {
                   await (node as any).setStrokeStyleIdAsync(matchedPaintStyle.id);
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               } else if (matchedColorVar) {
                 try {
                   const newStrokes = strokes.map((p) => {
@@ -738,7 +738,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                   });
                   (node as any).strokes = newStrokes;
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               }
             }
           }
@@ -785,7 +785,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                   boundAnyOnNode = true;
                 }
               }
-            } catch {}
+            } catch { }
           }
 
           // 3. Effect Style binding
@@ -808,7 +808,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                 try {
                   await (node as any).setEffectStyleIdAsync(matchedEffectStyle.id);
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               }
             }
           }
@@ -830,7 +830,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                   try {
                     (node as any).setBoundVariable(field, sv);
                     boundAnyOnNode = true;
-                  } catch {}
+                  } catch { }
                 }
               }
             }
@@ -852,7 +852,7 @@ export async function syncTokensToFigma(options: SyncTokensOptions): Promise<Syn
                     (node as any).setBoundVariable("cornerRadius", rv);
                   }
                   boundAnyOnNode = true;
-                } catch {}
+                } catch { }
               }
             }
           }
@@ -1179,6 +1179,9 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
         }
 
         if (role === "stroke") {
+          if (figmaRGBToHex(rgb).toUpperCase() === "#000000") {
+            return { rgb: { r: 1, g: 1, b: 1 }, changed: true }; // #FFFFFF
+          }
           if (isNeutral && lum > 0.5) {
             return { rgb: { r: 51 / 255, g: 51 / 255, b: 58 / 255 }, changed: true }; // #33333A
           }
@@ -1211,6 +1214,9 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
       }
 
       if (role === "stroke") {
+        if (figmaRGBToHex(rgb).toUpperCase() === "#FFFFFF") {
+          return { rgb: { r: 0, g: 0, b: 0 }, changed: true }; // #000000
+        }
         if (isNeutral && lum < 0.45) {
           return { rgb: { r: 228 / 255, g: 228 / 255, b: 231 / 255 }, changed: true }; // #E4E4E7
         }
@@ -1302,7 +1308,7 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
               }
               node.fills = paints;
               touchedNode = true;
-            } catch {}
+            } catch { }
           }
         } else if (node.fills === figma.mixed && typeof node.getStyledTextSegments === "function") {
           try {
@@ -1316,7 +1322,7 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
                 }
               }
             }
-          } catch {}
+          } catch { }
         }
       } else if ("fills" in node && (node as any).fills !== figma.mixed && Array.isArray((node as any).fills) && (node as any).fills.length > 0) {
         const fills = (node as any).fills as Paint[];
@@ -1328,7 +1334,7 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
             }
             (node as any).fills = paints;
             touchedNode = true;
-          } catch {}
+          } catch { }
         }
       }
 
@@ -1341,7 +1347,7 @@ export async function applyTokenThemeSwitch(options: ThemeSwitchOptions): Promis
             }
             (node as any).strokes = paints;
             touchedNode = true;
-          } catch {}
+          } catch { }
         }
       }
 
