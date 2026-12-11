@@ -458,8 +458,10 @@ export const Mockup3DView: React.FC = () => {
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "360px 1fr",
+        gridTemplateColumns: "360px minmax(0, 1fr)",
         gap: "14px",
+        width: "100%",
+        minWidth: 0,
         height: "100%",
         minHeight: 0,
         overflow: "hidden",
@@ -1198,6 +1200,7 @@ export const Mockup3DView: React.FC = () => {
           gap: "8px",
           height: "100%",
           minHeight: 0,
+          minWidth: 0,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>

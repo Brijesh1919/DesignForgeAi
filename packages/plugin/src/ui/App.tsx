@@ -111,6 +111,8 @@ export const App: React.FC = () => {
           display: "flex",
           flexDirection: "column",
           flex: 1,
+          width: "100%",
+          minWidth: 0,
           minHeight: 0,
           overflow: "hidden",
         }}
@@ -122,6 +124,7 @@ export const App: React.FC = () => {
               flexDirection: "column",
               gap: "12px",
               flex: 1,
+              width: "100%",
               minHeight: 0,
               minWidth: 0,
             }}

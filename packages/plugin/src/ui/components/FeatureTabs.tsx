@@ -20,8 +20,8 @@ interface TabItem {
 
 const TABS: TabItem[] = [
   { id: "screenshot", icon: "📸", label: "Photo" },
-  { id: "html-css", icon: "📄", label: "Code" },
   { id: "generate-ai", icon: "✨", label: "AI" },
+  { id: "html-css", icon: "📄", label: "Code" },
   { id: "website-url", icon: "🌐", label: "URL" },
   { id: "agent-bridge", icon: "🔌", label: "Agent" },
   { id: "export-code", icon: "</>", label: "Export" },
@@ -44,13 +44,13 @@ export const FeatureTabs: React.FC = () => {
   const scrollLeftRef = useRef(0);
   const hasMovedRef = useRef(false);
 
-  // Check scroll position to show/hide indicators
+  // Check scroll position to enable/disable left & right chevron controls
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const { scrollLeft, scrollWidth, clientWidth } = el;
-    setCanScrollLeft(scrollLeft > 4);
-    setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 4);
+    setCanScrollLeft(scrollLeft > 2);
+    setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 2);
   }, []);
 
   useEffect(() => {
@@ -59,14 +59,16 @@ export const FeatureTabs: React.FC = () => {
     return () => window.removeEventListener("resize", updateScrollState);
   }, [updateScrollState]);
 
-  // Center active tab whenever inputMode changes
+  // Center active tab strictly within the horizontal tab track (never scrolling outer containers)
   useEffect(() => {
     const activeEl = document.getElementById(`tab-${inputMode}`);
-    if (activeEl && scrollRef.current) {
-      activeEl.scrollIntoView({
+    const track = scrollRef.current;
+    if (activeEl && track) {
+      const targetLeft =
+        activeEl.offsetLeft - track.clientWidth / 2 + activeEl.offsetWidth / 2;
+      track.scrollTo({
+        left: Math.max(0, targetLeft),
         behavior: "smooth",
-        block: "nearest",
-        inline: "center",
       });
       setTimeout(updateScrollState, 300);
     }
@@ -149,17 +151,16 @@ export const FeatureTabs: React.FC = () => {
 
   return (
     <div className="feature-tabs-container">
-      {/* Scroll Left Chevron */}
-      {canScrollLeft && (
-        <button
-          className="tabs-nav-btn tabs-nav-btn--left"
-          onClick={handleScrollLeft}
-          title="Scroll tabs left"
-          aria-label="Scroll left"
-        >
-          ‹
-        </button>
-      )}
+      {/* Scroll Left Chevron (always rendered to prevent layout jump while dragging scrollbar) */}
+      <button
+        className={`tabs-nav-btn tabs-nav-btn--left ${!canScrollLeft ? "tabs-nav-btn--disabled" : ""}`}
+        onClick={handleScrollLeft}
+        disabled={!canScrollLeft}
+        title={canScrollLeft ? "Scroll tabs left" : undefined}
+        aria-label="Scroll left"
+      >
+        ‹
+      </button>
 
       {/* Scrollable Tabs Track */}
       <div
@@ -187,17 +188,16 @@ export const FeatureTabs: React.FC = () => {
         })}
       </div>
 
-      {/* Scroll Right Chevron / More Indicator */}
-      {canScrollRight && (
-        <button
-          className="tabs-nav-btn tabs-nav-btn--right"
-          onClick={handleScrollRight}
-          title="More tabs (Responsive) →"
-          aria-label="Scroll right"
-        >
-          ›
-        </button>
-      )}
+      {/* Scroll Right Chevron (always rendered to prevent layout jump while dragging scrollbar) */}
+      <button
+        className={`tabs-nav-btn tabs-nav-btn--right ${!canScrollRight ? "tabs-nav-btn--disabled" : ""}`}
+        onClick={handleScrollRight}
+        disabled={!canScrollRight}
+        title={canScrollRight ? "Scroll tabs right" : undefined}
+        aria-label="Scroll right"
+      >
+        ›
+      </button>
     </div>
   );
 };

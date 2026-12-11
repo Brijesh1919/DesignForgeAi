@@ -517,7 +517,21 @@ export const ExportCodeView: React.FC = () => {
   // ─── INITIAL VIEW: Select Frame to Extract ───────────────────────
   if (!extractedHtml && !extractedCss) {
     return (
-      <div className="fade-in" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div
+        className="fade-in"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "14px",
+          flex: 1,
+          minHeight: 0,
+          height: "100%",
+          overflowY: "auto",
+          overflowX: "hidden",
+          paddingRight: "4px",
+          paddingBottom: "12px",
+        }}
+      >
         {/* Header Title */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
           <div>

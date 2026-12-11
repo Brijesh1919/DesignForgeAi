@@ -326,6 +326,9 @@ body,
   align-items: center;
   gap: 4px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   flex-shrink: 0 !important;
   min-height: 42px;
   height: 42px;
@@ -341,10 +344,10 @@ body,
   border: 1px solid var(--border-default);
   gap: 4px;
   box-shadow: var(--shadow-sm);
-  width: 100%;
+  flex: 1 1 0%;
+  min-width: 0;
   height: 100%;
   min-height: 42px;
-  flex-shrink: 0 !important;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -448,11 +451,18 @@ body,
   z-index: 2;
 }
 
-.tabs-nav-btn:hover {
+.tabs-nav-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--color-primary);
   color: var(--color-primary);
   transform: scale(1.05);
+}
+
+.tabs-nav-btn--disabled,
+.tabs-nav-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+  pointer-events: none;
 }
 
 /* ─── Upload Zone ─────────────────────────────────────────── */
