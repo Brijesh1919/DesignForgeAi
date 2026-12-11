@@ -21,9 +21,9 @@ interface TabItem {
 const TABS: TabItem[] = [
   { id: "screenshot", icon: "📸", label: "Photo" },
   { id: "generate-ai", icon: "✨", label: "AI" },
-  { id: "html-css", icon: "📄", label: "Code" },
-  { id: "website-url", icon: "🌐", label: "URL" },
   { id: "agent-bridge", icon: "🔌", label: "Agent" },
+  { id: "website-url", icon: "🌐", label: "URL" },
+  { id: "html-css", icon: "📄", label: "Code" },
   { id: "export-code", icon: "</>", label: "Export" },
   { id: "responsive", icon: "📱", label: "Responsive" },
   { id: "3d-presets", icon: "🎲", label: "3D Presets" },

@@ -803,8 +803,11 @@ export const ExportCodeView: React.FC = () => {
           disabled={!selectedFrame || isExtracting}
           className="btn btn--primary btn--full btn--lg"
           style={{
-            fontSize: "13px",
-            padding: "11px",
+            fontSize: "13.5px",
+            fontWeight: 700,
+            padding: "12px 18px",
+            minHeight: "44px",
+            flexShrink: 0,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -1103,11 +1106,12 @@ export const ExportCodeView: React.FC = () => {
             onClick={handleCopy}
             className="btn btn--secondary"
             style={{
-              padding: "4px 9px",
-              fontSize: "11px",
+              padding: "6px 11px",
+              minHeight: "30px",
+              fontSize: "11.5px",
               display: "flex",
               alignItems: "center",
-              gap: "4px",
+              gap: "5px",
             }}
           >
             <span>{copiedType === activeTabItem?.id ? "✓" : "📋"}</span>
@@ -1120,11 +1124,12 @@ export const ExportCodeView: React.FC = () => {
             className="btn btn--secondary"
             title={`Download single ${activeTabItem?.extension || ""} file`}
             style={{
-              padding: "4px 9px",
-              fontSize: "11px",
+              padding: "6px 11px",
+              minHeight: "30px",
+              fontSize: "11.5px",
               display: "flex",
               alignItems: "center",
-              gap: "4px",
+              gap: "5px",
             }}
           >
             <span>⬇</span>
@@ -1137,12 +1142,13 @@ export const ExportCodeView: React.FC = () => {
             className="btn btn--primary"
             title={`Download complete ${EXPORT_FORMAT_OPTIONS.find((f) => f.id === exportFormat)?.label || ""} package as ZIP`}
             style={{
-              padding: "4px 10px",
-              fontSize: "11px",
+              padding: "6px 12px",
+              minHeight: "30px",
+              fontSize: "11.5px",
               fontWeight: 600,
               display: "flex",
               alignItems: "center",
-              gap: "4px",
+              gap: "5px",
             }}
           >
             <span>📦</span>
@@ -1158,8 +1164,9 @@ export const ExportCodeView: React.FC = () => {
               border: "1px solid var(--border-default)",
               color: isWindowExpanded ? "var(--accent-primary)" : "var(--text-secondary)",
               borderRadius: "6px",
-              padding: "4px 8px",
-              fontSize: "11px",
+              padding: "6px 10px",
+              minHeight: "30px",
+              fontSize: "11.5px",
               cursor: "pointer",
               fontWeight: 600,
             }}

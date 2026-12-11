@@ -95,53 +95,118 @@ export const WebsiteUrlView: React.FC = () => {
     );
   }
 
-  // ─── Input Form ────────────────────────────────────────────
+  // ─── Input Form (Compact No-Scroll Studio Layout) ─────────
   return (
-    <div className="website-url-view fade-in" style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
-
-      {/* Hero banner */}
-      <div className="website-url-view__hero card" style={{
-        background: "linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(139,92,246,0.08) 100%)",
-        border: "1px solid rgba(99,102,241,0.2)",
-        padding: "var(--space-4)",
-        textAlign: "center",
-      }}>
-        <span style={{ fontSize: "28px", display: "block", marginBottom: "var(--space-2)" }}>🌐</span>
-        <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)", marginBottom: "var(--space-1)" }}>Website URL → Editable Figma</p>
-        <p style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-          Enter any public URL to convert the rendered page into fully editable Figma layers with Auto Layout, typography, colors, and images.
-        </p>
+    <div
+      className="website-url-view fade-in"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px",
+        width: "100%",
+      }}
+    >
+      {/* Compact Hero Header */}
+      <div
+        className="website-url-view__hero card"
+        style={{
+          background: "linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(139,92,246,0.08) 100%)",
+          border: "1px solid rgba(99,102,241,0.22)",
+          padding: "10px 14px",
+          display: "flex",
+          alignItems: "center",
+          gap: "12px",
+        }}
+      >
+        <span style={{ fontSize: "24px", flexShrink: 0 }}>🌐</span>
+        <div style={{ minWidth: 0 }}>
+          <p style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
+            Website URL → Editable Figma
+          </p>
+          <p style={{ fontSize: "11px", color: "var(--text-secondary)", marginTop: "2px", lineHeight: 1.4 }}>
+            Enter any public URL to convert the rendered page into editable Figma layers with Auto Layout, fonts, colors, and images.
+          </p>
+        </div>
       </div>
 
-      {/* URL Input */}
-      <div>
-        <label className="label" htmlFor="website-url-input">Website URL</label>
-        <div style={{ position: "relative" }}>
-          <span style={{ position: "absolute", left: "var(--space-3)", top: "50%", transform: "translateY(-50%)", fontSize: "14px", pointerEvents: "none", zIndex: 1 }}>🔗</span>
-          <input
-            id="website-url-input"
-            type="url"
-            className="input"
-            placeholder="https://example.com"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            onKeyDown={handleKeyDown}
-            style={{ paddingLeft: "36px" }}
-            autoComplete="url"
-            spellCheck={false}
-          />
+      {/* URL Input + Immediate Convert CTA Row (no scroll needed) */}
+      <div
+        className="card"
+        style={{
+          padding: "12px 14px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+        }}
+      >
+        <label className="label" htmlFor="website-url-input" style={{ marginBottom: 0 }}>
+          Website URL
+        </label>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+          <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+            <span
+              style={{
+                position: "absolute",
+                left: "12px",
+                top: "50%",
+                transform: "translateY(-50%)",
+                fontSize: "14px",
+                pointerEvents: "none",
+                zIndex: 1,
+              }}
+            >
+              🔗
+            </span>
+            <input
+              id="website-url-input"
+              type="url"
+              className="input"
+              placeholder="https://example.com"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={handleKeyDown}
+              style={{ paddingLeft: "36px", width: "100%" }}
+              autoComplete="url"
+              spellCheck={false}
+            />
+          </div>
+          <button
+            id="website-convert-btn"
+            className="btn btn--primary"
+            onClick={handleConvert}
+            disabled={!url.trim() || isConverting}
+            style={{
+              height: "38px",
+              padding: "0 18px",
+              fontWeight: 700,
+              fontSize: "12.5px",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            🌐 Convert to Figma
+          </button>
         </div>
         {conversionState.error && (
-          <div style={{ marginTop: "var(--space-2)", padding: "var(--space-2) var(--space-3)", background: "var(--error-bg)", borderRadius: "var(--radius-md)", border: "1px solid rgba(239,68,68,0.2)" }}>
-            <p style={{ fontSize: "11px", color: "var(--error)", lineHeight: 1.4 }}>⚠️ {conversionState.error}</p>
+          <div
+            style={{
+              padding: "6px 10px",
+              background: "var(--error-bg)",
+              borderRadius: "var(--radius-md)",
+              border: "1px solid rgba(239,68,68,0.25)",
+            }}
+          >
+            <p style={{ fontSize: "11px", color: "var(--error)", lineHeight: 1.4, margin: 0 }}>
+              ⚠️ {conversionState.error}
+            </p>
           </div>
         )}
       </div>
 
-      {/* Viewport */}
-      <div>
-        <label className="label" htmlFor="website-viewport-select">Viewport</label>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "var(--space-2)" }}>
+      {/* Target Viewport — Single Horizontal Row */}
+      <div className="card" style={{ padding: "10px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+        <p className="card__title" style={{ margin: 0 }}>Target Viewport</p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px" }}>
           {VIEWPORT_PRESETS.map((preset, i) => {
             const isSelected = viewportIndex === i;
             const icon = i === 0 ? "🖥️" : i === 1 ? "💻" : i === 2 ? "📱" : "📱";
@@ -151,10 +216,19 @@ export const WebsiteUrlView: React.FC = () => {
                 id={`viewport-btn-${i}`}
                 className={`btn ${isSelected ? "btn--primary" : "btn--secondary"} btn--sm`}
                 onClick={() => setViewportIndex(i)}
-                style={{ flexDirection: "column", gap: "2px", padding: "var(--space-2)", height: "auto", fontSize: "11px" }}
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "9px 8px",
+                  height: "auto",
+                  fontSize: "11.5px",
+                  whiteSpace: "nowrap",
+                }}
                 title={`${preset.width}×${preset.height}`}
               >
-                <span style={{ fontSize: "16px" }}>{icon}</span>
+                <span style={{ fontSize: "15px" }}>{icon}</span>
                 <span style={{ fontWeight: 600 }}>{preset.label}</span>
               </button>
             );
@@ -162,18 +236,18 @@ export const WebsiteUrlView: React.FC = () => {
         </div>
       </div>
 
-      {/* Options */}
-      <div className="card" style={{ padding: "var(--space-3)" }}>
-        <p className="card__title" style={{ marginBottom: "var(--space-3)" }}>Conversion Options</p>
-        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+      {/* Conversion Options — Full-width Below Viewport */}
+      <div className="card" style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+        <p className="card__title" style={{ margin: 0 }}>Conversion Options</p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px" }}>
           {(
             [
-              { key: "editableText",    icon: "📝", label: "Editable Text",     desc: "Preserve all text as editable Figma text layers" },
-              { key: "autoLayout",      icon: "📐", label: "Auto Layout",        desc: "Detect flex/grid → Figma Auto Layout frames" },
-              { key: "importImages",    icon: "🖼️",  label: "Import Images",     desc: "Download and embed images as Figma fills" },
-              { key: "preserveFonts",   icon: "🔤", label: "Preserve Fonts",     desc: "Match font families from Google Fonts" },
-              { key: "preserveShadows", icon: "🌗", label: "Preserve Shadows",   desc: "Convert CSS box-shadows to Figma effects" },
-              { key: "preserveBorders", icon: "🔲", label: "Preserve Borders",   desc: "Convert CSS borders to Figma strokes" },
+              { key: "editableText",    icon: "📝", label: "Editable Text",    desc: "Editable Figma text layers" },
+              { key: "autoLayout",      icon: "📐", label: "Auto Layout",      desc: "Flex/grid → Auto Layout" },
+              { key: "importImages",    icon: "🖼️",  label: "Import Images",    desc: "Embed images as fills" },
+              { key: "preserveFonts",   icon: "🔤", label: "Preserve Fonts",   desc: "Match Google Fonts" },
+              { key: "preserveShadows", icon: "🌗", label: "Preserve Shadows", desc: "CSS shadows → effects" },
+              { key: "preserveBorders", icon: "🔲", label: "Preserve Borders", desc: "CSS borders → strokes" },
             ] as const
           ).map(({ key, icon, label, desc }) => {
             const enabled = options[key as keyof WebsiteConversionOptions];
@@ -183,38 +257,43 @@ export const WebsiteUrlView: React.FC = () => {
                 id={`option-${key}`}
                 className="toggle"
                 onClick={() => toggleOption(key as keyof WebsiteConversionOptions)}
-                style={{ cursor: "pointer", borderRadius: "var(--radius-sm)", padding: "var(--space-2) var(--space-1)", transition: "background var(--transition-fast)" }}
+                style={{
+                  cursor: "pointer",
+                  borderRadius: "var(--radius-sm)",
+                  padding: "8px 10px",
+                  background: "var(--bg-tertiary)",
+                  border: "1px solid var(--border-default)",
+                  transition: "background var(--transition-fast)",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
                 title={desc}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
                   <span style={{ fontSize: "14px", width: "18px", textAlign: "center", flexShrink: 0 }}>{icon}</span>
-                  <div>
-                    <p style={{ fontSize: "12px", fontWeight: 500, color: "var(--text-primary)" }}>{label}</p>
-                    <p style={{ fontSize: "10px", color: "var(--text-tertiary)", marginTop: "1px" }}>{desc}</p>
+                  <div style={{ minWidth: 0 }}>
+                    <p style={{ fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)", margin: 0 }}>{label}</p>
+                    <p style={{ fontSize: "10px", color: "var(--text-tertiary)", marginTop: "1px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{desc}</p>
                   </div>
                 </div>
-                <div className={`toggle__switch ${enabled ? "toggle__switch--active" : ""}`} />
+                <div className={`toggle__switch ${enabled ? "toggle__switch--active" : ""}`} style={{ flexShrink: 0 }} />
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* Convert Button */}
-      <button
-        id="website-convert-btn"
-        className="btn btn--primary btn--full"
-        onClick={handleConvert}
-        disabled={!url.trim() || isConverting}
-        style={{ marginTop: "var(--space-2)" }}
+      {/* Info Note */}
+      <div
+        style={{
+          padding: "8px 12px",
+          background: "var(--info-bg)",
+          borderRadius: "var(--radius-md)",
+          border: "1px solid rgba(59,130,246,0.18)",
+        }}
       >
-        🌐 Convert to Figma
-      </button>
-
-      {/* Info note */}
-      <div style={{ padding: "var(--space-2) var(--space-3)", background: "var(--info-bg)", borderRadius: "var(--radius-md)", border: "1px solid rgba(59,130,246,0.15)" }}>
-        <p style={{ fontSize: "10px", color: "var(--info)", lineHeight: 1.5 }}>
-          💡 Works best with public websites. The page is rendered at the selected viewport using a real browser engine. Conversion typically takes 10–30 seconds.
+        <p style={{ fontSize: "10.5px", color: "var(--info)", lineHeight: 1.45, margin: 0 }}>
+          💡 Works best with public websites. The page is rendered at the selected viewport using a real browser engine (typically 10–30s).
         </p>
       </div>
     </div>
