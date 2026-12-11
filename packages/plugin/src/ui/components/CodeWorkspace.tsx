@@ -6,7 +6,6 @@ import { extractDesignFromHtmlCss, sanitizeDigitLeadingCssClasses } from "../uti
 
 type LeftTab = "html" | "css" | "settings";
 type SplitViewMode = "split" | "full-code" | "full-preview";
-type PreviewViewportMode = "fit" | "fluid" | "1440" | "768" | "375";
 
 export const CodeWorkspace: React.FC = () => {
   const {
@@ -28,7 +27,6 @@ export const CodeWorkspace: React.FC = () => {
 
   const [leftTab, setLeftTab] = useState<LeftTab>("html");
   const [viewMode, setViewMode] = useState<SplitViewMode>("split");
-  const [previewMode, setPreviewMode] = useState<PreviewViewportMode>("fit");
   const [splitPercent, setSplitPercent] = useState<number>(48);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [iframeKey, setIframeKey] = useState<number>(0);
@@ -153,9 +151,8 @@ export const CodeWorkspace: React.FC = () => {
   }, [selectedImage, liveSceneGraph, settings.viewportPreset]);
 
   const effectiveScale = useMemo(() => {
-    if (previewMode !== "fit") return 1;
     return Math.min(1, Math.max(0.15, containerWidth / Math.max(1, designWidth)));
-  }, [previewMode, containerWidth, designWidth]);
+  }, [containerWidth, designWidth]);
 
   // Build sanitized srcDoc for right-side Live Preview
   const previewSrcDoc = useMemo(() => {
@@ -899,48 +896,20 @@ export const CodeWorkspace: React.FC = () => {
               <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-primary)" }}>
                 Live Preview
               </span>
-              {previewMode === "fit" && (
-                <span
-                  style={{
-                    fontSize: "9.5px",
-                    color: "var(--text-secondary)",
-                    background: "var(--bg-primary)",
-                    padding: "1px 5px",
-                    borderRadius: "3px",
-                  }}
-                >
-                  Fit ({Math.round(effectiveScale * 100)}%)
-                </span>
-              )}
+              <span
+                style={{
+                  fontSize: "9.5px",
+                  color: "var(--text-secondary)",
+                  background: "var(--bg-primary)",
+                  padding: "1px 5px",
+                  borderRadius: "3px",
+                }}
+              >
+                Fit ({Math.round(effectiveScale * 100)}%)
+              </span>
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              {(
-                [
-                  { id: "fit", label: "⬌ Fit" },
-                  { id: "fluid", label: "🌊 Fluid" },
-                  { id: "1440", label: "🖥️ 1440" },
-                  { id: "768", label: "📱 768" },
-                  { id: "375", label: "📱 375" },
-                ] as const
-              ).map((vp) => (
-                <button
-                  key={vp.id}
-                  onClick={() => setPreviewMode(vp.id)}
-                  style={{
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    border: "1px solid transparent",
-                    background: previewMode === vp.id ? "var(--accent-primary)" : "transparent",
-                    color: previewMode === vp.id ? "#ffffff" : "var(--text-secondary)",
-                    fontSize: "10px",
-                    fontWeight: previewMode === vp.id ? 700 : 500,
-                    cursor: "pointer",
-                  }}
-                >
-                  {vp.label}
-                </button>
-              ))}
               <button
                 onClick={() => setIframeKey((k) => k + 1)}
                 title="Reload preview"
@@ -974,92 +943,36 @@ export const CodeWorkspace: React.FC = () => {
               position: "relative",
             }}
           >
-            {previewMode === "fit" ? (
-              <div
+            <div
+              style={{
+                width: `${Math.round(designWidth * effectiveScale)}px`,
+                height: `${Math.round(designHeight * effectiveScale)}px`,
+                minHeight: `${Math.round(designHeight * effectiveScale)}px`,
+                position: "relative",
+                overflow: "hidden",
+                boxShadow: "0 8px 32px rgba(0, 0, 0, 0.6)",
+                borderRadius: "8px",
+                background: "#ffffff",
+                flexShrink: 0,
+                transition: isDragging ? "none" : "width 0.15s ease, height 0.15s ease",
+              }}
+            >
+              <iframe
+                key={iframeKey}
+                srcDoc={previewSrcDoc}
+                title="Code to Figma Live Preview"
+                sandbox="allow-scripts allow-same-origin"
                 style={{
-                  width: `${Math.round(designWidth * effectiveScale)}px`,
-                  height: `${Math.round(designHeight * effectiveScale)}px`,
-                  minHeight: `${Math.round(designHeight * effectiveScale)}px`,
-                  position: "relative",
-                  overflow: "hidden",
-                  boxShadow: "0 8px 32px rgba(0, 0, 0, 0.6)",
-                  borderRadius: "8px",
-                  background: "#ffffff",
-                  flexShrink: 0,
-                  transition: isDragging ? "none" : "width 0.15s ease, height 0.15s ease",
-                }}
-              >
-                <iframe
-                  key={iframeKey}
-                  srcDoc={previewSrcDoc}
-                  title="Code to Figma Live Preview"
-                  sandbox="allow-scripts allow-same-origin"
-                  style={{
-                    width: `${designWidth}px`,
-                    height: `${designHeight}px`,
-                    transform: `scale(${effectiveScale})`,
-                    transformOrigin: "top left",
-                    border: "none",
-                    background: "#ffffff",
-                    pointerEvents: isDragging ? "none" : "auto",
-                  }}
-                />
-              </div>
-            ) : previewMode === "fluid" ? (
-              <div
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  minHeight: "100%",
-                  display: "flex",
-                  boxShadow: "0 4px 24px rgba(0,0,0,0.5)",
-                  borderRadius: "8px",
-                  overflow: "hidden",
-                }}
-              >
-                <iframe
-                  key={iframeKey}
-                  srcDoc={previewSrcDoc}
-                  title="Code to Figma Live Preview"
-                  sandbox="allow-scripts allow-same-origin"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    minHeight: "100%",
-                    border: "none",
-                    background: "#ffffff",
-                    pointerEvents: isDragging ? "none" : "auto",
-                  }}
-                />
-              </div>
-            ) : (
-              <div
-                style={{
-                  width: `${previewMode}px`,
+                  width: `${designWidth}px`,
                   height: `${designHeight}px`,
-                  minHeight: "100%",
-                  boxShadow: "0 8px 32px rgba(0, 0, 0, 0.6)",
-                  borderRadius: "8px",
-                  overflow: "hidden",
+                  transform: `scale(${effectiveScale})`,
+                  transformOrigin: "top left",
+                  border: "none",
                   background: "#ffffff",
-                  flexShrink: 0,
+                  pointerEvents: isDragging ? "none" : "auto",
                 }}
-              >
-                <iframe
-                  key={iframeKey}
-                  srcDoc={previewSrcDoc}
-                  title="Code to Figma Live Preview"
-                  sandbox="allow-scripts allow-same-origin"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    border: "none",
-                    background: "#ffffff",
-                    pointerEvents: isDragging ? "none" : "auto",
-                  }}
-                />
-              </div>
-            )}
+              />
+            </div>
           </div>
         </div>
       </div>
