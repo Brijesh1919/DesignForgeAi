@@ -48,6 +48,8 @@ class CodeGeneratorContext {
 
     if (!clean || /^\d+$/.test(clean) || clean.length < 2) {
       clean = fallback;
+    } else if (/^(?:\d|-\d)/.test(clean)) {
+      clean = `${fallback}-${clean}`;
     }
 
     if (!this.classCount.has(clean)) {
@@ -159,65 +161,153 @@ function colorToCssRgba(color: RGB | RGBA, alphaMultiplier = 1): string {
   return `rgba(${r}, ${g}, ${b}, ${+a.toFixed(2)})`;
 }
 
+const IMAGE_LAYER_TOKEN = "__DESIGNFORGE_IMAGE_LAYER__";
+
+function paintGradientToCss(gradient: GradientPaint): string | undefined {
+  try {
+    const paintOpacity = gradient.opacity ?? 1;
+    const stops = gradient.gradientStops
+      .map((s) => `${colorToCssRgba(s.color, paintOpacity)} ${+(s.position * 100).toFixed(1)}%`)
+      .join(", ");
+
+    const T = gradient.gradientTransform;
+    const a = T?.[0]?.[0] ?? 1;
+    const b = T?.[0]?.[1] ?? 0;
+    const tx = T?.[0]?.[2] ?? 0;
+    const c = T?.[1]?.[0] ?? 0;
+    const d = T?.[1]?.[1] ?? 1;
+    const ty = T?.[1]?.[2] ?? 0;
+    const det = a * d - b * c;
+
+    if (gradient.type === "GRADIENT_LINEAR") {
+      // gradientTransform maps UV [0..1]^2 -> gradient space where (0,0.5)->(1,0.5) is the axis.
+      const dx = Math.abs(det) > 1e-6 ? d / det : a;
+      const dy = Math.abs(det) > 1e-6 ? -c / det : c;
+      const angleRad = Math.atan2(dy, dx);
+      let angleDeg = Math.round((angleRad * 180) / Math.PI + 90);
+      if (angleDeg < 0) angleDeg += 360;
+      if (angleDeg >= 360) angleDeg -= 360;
+      return `linear-gradient(${angleDeg}deg, ${stops})`;
+    }
+
+    if (gradient.type === "GRADIENT_RADIAL" || gradient.type === "GRADIENT_DIAMOND") {
+      if (Math.abs(det) > 1e-6) {
+        const cx = (d * (0.5 - tx) - b * (0.5 - ty)) / det;
+        const cy = (-c * (0.5 - tx) + a * (0.5 - ty)) / det;
+        const rx = Math.hypot((0.5 * d) / det, (-0.5 * c) / det);
+        const ry = Math.hypot((-0.5 * b) / det, (0.5 * a) / det);
+        if (Number.isFinite(cx) && Number.isFinite(cy) && rx > 0.001 && ry > 0.001) {
+          return `radial-gradient(${+(rx * 100).toFixed(1)}% ${+(ry * 100).toFixed(1)}% at ${+(cx * 100).toFixed(1)}% ${+(cy * 100).toFixed(1)}%, ${stops})`;
+        }
+      }
+      return `radial-gradient(circle, ${stops})`;
+    }
+
+    if (gradient.type === "GRADIENT_ANGULAR") {
+      if (Math.abs(det) > 1e-6) {
+        const cx = (d * (0.5 - tx) - b * (0.5 - ty)) / det;
+        const cy = (-c * (0.5 - tx) + a * (0.5 - ty)) / det;
+        return `conic-gradient(from 0deg at ${+(cx * 100).toFixed(1)}% ${+(cy * 100).toFixed(1)}%, ${stops})`;
+      }
+      return `conic-gradient(${stops})`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return undefined;
+}
+
 function parseFillsToCss(fills: readonly Paint[] | PluginAPI["mixed"]): {
   backgroundColor?: string;
-  background?: string;
+  backgroundLayers?: string[];
   imageFill?: ImagePaint;
 } {
   if (!Array.isArray(fills) || fills.length === 0) {
     return {};
   }
 
-  const visibleFills = fills.filter((f) => f.visible !== false);
+  const visibleFills = fills.filter((f) => f && f.visible !== false);
   if (visibleFills.length === 0) {
     return {};
   }
 
-  const imageFill = visibleFills.find((f) => f.type === "IMAGE") as ImagePaint | undefined;
-  const solid = visibleFills.find((f) => f.type === "SOLID") as SolidPaint | undefined;
-  const gradient = visibleFills.find(
-    (f) => f.type === "GRADIENT_LINEAR" || f.type === "GRADIENT_RADIAL"
-  ) as GradientPaint | undefined;
+  // Figma stacks paints bottom-to-top: index 0 is bottommost, last is topmost.
+  // CSS background-image stacks topmost-first, with background-color painted behind all layers.
+  let backgroundColor: string | undefined;
+  let imageFill: ImagePaint | undefined;
+  const backgroundLayers: string[] = [];
 
-  if (gradient && gradient.type === "GRADIENT_LINEAR") {
-    try {
-      const transform = gradient.gradientTransform;
-      const a = transform[0][0];
-      const b = transform[1][0];
-      const angleRad = Math.atan2(b, a);
-      let angleDeg = Math.round((angleRad * 180) / Math.PI + 90);
-      if (angleDeg < 0) angleDeg += 360;
-
-      const stops = gradient.gradientStops
-        .map((s) => `${colorToCssRgba(s.color)} ${Math.round(s.position * 100)}%`)
-        .join(", ");
-
-      return { background: `linear-gradient(${angleDeg}deg, ${stops})`, imageFill };
-    } catch {
-      // Fallback
+  for (let i = visibleFills.length - 1; i >= 0; i--) {
+    const fill = visibleFills[i]!;
+    if (fill.type === "SOLID") {
+      const rgba = colorToCssRgba(fill.color, fill.opacity ?? 1);
+      if (i === 0) {
+        backgroundColor = rgba;
+      } else {
+        backgroundLayers.push(`linear-gradient(${rgba}, ${rgba})`);
+      }
+    } else if (
+      fill.type === "GRADIENT_LINEAR" ||
+      fill.type === "GRADIENT_RADIAL" ||
+      fill.type === "GRADIENT_ANGULAR" ||
+      fill.type === "GRADIENT_DIAMOND"
+    ) {
+      const gradCss = paintGradientToCss(fill as GradientPaint);
+      if (gradCss) {
+        backgroundLayers.push(gradCss);
+      }
+    } else if (fill.type === "IMAGE") {
+      if (!imageFill) {
+        imageFill = fill as ImagePaint;
+        backgroundLayers.push(IMAGE_LAYER_TOKEN);
+      }
     }
   }
 
-  if (solid) {
-    return {
-      backgroundColor: colorToCssRgba(solid.color, solid.opacity ?? 1),
-      imageFill,
-    };
-  }
-
-  return { imageFill };
+  return {
+    backgroundColor,
+    backgroundLayers: backgroundLayers.length > 0 ? backgroundLayers : undefined,
+    imageFill,
+  };
 }
 
-function parseStrokesToCss(node: MinimalStrokesMixin): { border?: string } {
+function parseStrokesToCss(node: MinimalStrokesMixin): Record<string, string> {
   if (!("strokes" in node) || !Array.isArray(node.strokes) || node.strokes.length === 0) {
     return {};
   }
   const stroke = node.strokes.find((s) => s.visible !== false && s.type === "SOLID") as SolidPaint | undefined;
   if (!stroke) return {};
 
-  const weight = typeof (node as any).strokeWeight === "number" ? Math.max(1, Math.round((node as any).strokeWeight)) : 1;
   const color = colorToCssRgba(stroke.color, stroke.opacity ?? 1);
-  return { border: `${weight}px solid ${color}` };
+  const anyNode = node as any;
+  const res: Record<string, string> = {};
+
+  if (typeof anyNode.strokeWeight === "number") {
+    const weight = Math.max(1, Math.round(anyNode.strokeWeight));
+    if (weight > 0) {
+      res["border"] = `${weight}px solid ${color}`;
+    }
+    return res;
+  }
+
+  // Individual per-side borders when Figma strokeWeight is figma.mixed
+  const sides: Array<[string, any]> = [
+    ["border-top", anyNode.strokeTopWeight],
+    ["border-right", anyNode.strokeRightWeight],
+    ["border-bottom", anyNode.strokeBottomWeight],
+    ["border-left", anyNode.strokeLeftWeight],
+  ];
+  let matchedSide = false;
+  for (const [prop, w] of sides) {
+    if (typeof w === "number" && w > 0) {
+      res[prop] = `${Math.max(1, Math.round(w))}px solid ${color}`;
+      matchedSide = true;
+    }
+  }
+  if (!matchedSide) {
+    res["border"] = `1px solid ${color}`;
+  }
+  return res;
 }
 
 function parseEffectsToCss(effects: readonly Effect[]): { boxShadow?: string; filter?: string; backdropFilter?: string } {
@@ -363,58 +453,264 @@ async function exportNodeOrPaintImage(
 
 // ─── Recursive Node Tree Converter ─────────────────────────────
 
+type ExportTextSegment = Pick<
+  StyledTextSegment,
+  "characters" | "start" | "end" | "fontName" | "fontSize" | "fills" | "textDecoration"
+>;
+
+function buildTextSegmentInlineStyle(seg: ExportTextSegment): string {
+  const parts: string[] = [];
+  if (seg.fontName) {
+    parts.push(`font-family: '${seg.fontName.family}', sans-serif`);
+    parts.push(`font-weight: ${parseFontWeight(seg.fontName.style)}`);
+  }
+  if (typeof seg.fontSize === "number") {
+    parts.push(`font-size: ${Math.round(seg.fontSize)}px`);
+  }
+  if (Array.isArray(seg.fills)) {
+    const solid = seg.fills.find((f) => f.visible !== false && f.type === "SOLID") as SolidPaint | undefined;
+    if (solid) {
+      parts.push(`color: ${colorToCssRgba(solid.color, solid.opacity ?? 1)}`);
+    }
+  }
+  if (seg.textDecoration === "UNDERLINE") {
+    parts.push("text-decoration: underline");
+  } else if (seg.textDecoration === "STRIKETHROUGH") {
+    parts.push("text-decoration: line-through");
+  }
+  return parts.join("; ");
+}
+
+type LayoutModeType = "NONE" | "HORIZONTAL" | "VERTICAL" | "GRID";
+
+function computeLocalTransformMatrix(
+  node: SceneNode,
+  parentNode: SceneNode | null,
+  parentOrigin: { x: number; y: number }
+): { a: number; b: number; c: number; d: number; tx: number; ty: number; hasLinear: boolean } {
+  const N = (node as any).absoluteTransform as Transform | undefined;
+  const P = parentNode ? ((parentNode as any).absoluteTransform as Transform | undefined) : undefined;
+  let a = 1;
+  let b = 0;
+  let c = 0;
+  let d = 1;
+  let tx = node.x - parentOrigin.x;
+  let ty = node.y - parentOrigin.y;
+
+  if (P && N) {
+    const p00 = P[0][0], p01 = P[0][1], px = P[0][2];
+    const p10 = P[1][0], p11 = P[1][1], py = P[1][2];
+    const det = p00 * p11 - p01 * p10;
+    if (Math.abs(det) > 1e-6) {
+      const inv00 = p11 / det;
+      const inv01 = -p01 / det;
+      const inv02 = (p01 * py - p11 * px) / det;
+      const inv10 = -p10 / det;
+      const inv11 = p00 / det;
+      const inv12 = (p10 * px - p00 * py) / det;
+      const n00 = N[0][0], n01 = N[0][1], nx = N[0][2];
+      const n10 = N[1][0], n11 = N[1][1], ny = N[1][2];
+      a = inv00 * n00 + inv01 * n10;
+      b = inv00 * n01 + inv01 * n11;
+      tx = inv00 * nx + inv01 * ny + inv02;
+      c = inv10 * n00 + inv11 * n10;
+      d = inv10 * n01 + inv11 * n11;
+      ty = inv10 * nx + inv11 * ny + inv12;
+    }
+  } else if ((node as any).relativeTransform) {
+    const R = (node as any).relativeTransform as Transform;
+    a = R[0][0];
+    b = R[0][1];
+    tx = R[0][2] - parentOrigin.x;
+    c = R[1][0];
+    d = R[1][1];
+    ty = R[1][2] - parentOrigin.y;
+  }
+
+  const hasLinear =
+    Math.abs(a - 1) > 0.005 ||
+    Math.abs(b) > 0.005 ||
+    Math.abs(c) > 0.005 ||
+    Math.abs(d - 1) > 0.005;
+
+  return { a, b, c, d, tx, ty, hasLinear };
+}
+
+function formatPx(val: number): string {
+  const rounded = +val.toFixed(2);
+  return `${rounded}px`;
+}
+
 async function convertNode(
   node: SceneNode,
   ctx: CodeGeneratorContext,
-  parentLayoutMode: "NONE" | "HORIZONTAL" | "VERTICAL" | null,
+  parentLayoutMode: LayoutModeType | null,
   isRoot: boolean,
-  indent = "  "
+  indent = "  ",
+  parentOrigin: { x: number; y: number } = { x: 0, y: 0 },
+  parentNode: SceneNode | null = null,
+  parentHasLinear = false,
+  parentWidthHugging = false
 ): Promise<string> {
   if (!node.visible) return "";
   ctx.nodeCount++;
 
   const decls: Record<string, string> = {};
+  const isSvgNode =
+    node.type === "VECTOR" ||
+    node.type === "BOOLEAN_OPERATION" ||
+    node.type === "STAR" ||
+    node.type === "POLYGON" ||
+    node.type === "LINE";
+
+  const currentLayoutMode: LayoutModeType =
+    "layoutMode" in node && typeof (node as any).layoutMode === "string"
+      ? ((node as any).layoutMode as LayoutModeType)
+      : "NONE";
+  const selfIsWrappedHorizontal =
+    currentLayoutMode === "HORIZONTAL" && (node as any).layoutWrap === "WRAP";
 
   // Sizing & Positioning
-  const isAutoLayoutChild = parentLayoutMode === "HORIZONTAL" || parentLayoutMode === "VERTICAL";
+  const isAutoLayoutChild =
+    parentLayoutMode === "HORIZONTAL" ||
+    parentLayoutMode === "VERTICAL" ||
+    parentLayoutMode === "GRID";
   const isAbsoluteChild = !isRoot && (!isAutoLayoutChild || (node as any).layoutPositioning === "ABSOLUTE");
+
+  const localTf = isRoot
+    ? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0, hasLinear: false }
+    : computeLocalTransformMatrix(node, parentNode, parentOrigin);
+
+  const nodeW = Math.round(node.width);
+  const nodeWExact = +node.width.toFixed(2);
+  const nodeH =
+    node.type === "LINE"
+      ? Math.max(typeof (node as any).strokeWeight === "number" ? Math.round((node as any).strokeWeight) : 1, Math.round(node.height))
+      : Math.round(node.height);
+  const nodeHExact =
+    node.type === "LINE" ? nodeH : +node.height.toFixed(2);
 
   if (isRoot) {
     decls["width"] = "100%";
-    decls["max-width"] = `${Math.round(node.width)}px`;
-    decls["min-height"] = `${Math.round(node.height)}px`;
+    decls["max-width"] = `${nodeW}px`;
+    decls["min-height"] = `${nodeH}px`;
     decls["margin"] = "0 auto";
     decls["position"] = "relative";
   } else if (isAbsoluteChild) {
     decls["position"] = "absolute";
-    decls["left"] = `${Math.round(node.x)}px`;
-    decls["top"] = `${Math.round(node.y)}px`;
-    decls["width"] = `${Math.round(node.width)}px`;
-    decls["height"] = `${Math.round(node.height)}px`;
+    const nodeAbsBox = (node as any).absoluteBoundingBox;
+    const parentAbsBox = parentNode ? (parentNode as any).absoluteBoundingBox : null;
+
+    if (isSvgNode && !parentHasLinear && localTf.hasLinear && nodeAbsBox && parentAbsBox) {
+      // Figma SVG exports already bake in rotation/skew into the bounding SVG box
+      decls["left"] = formatPx(nodeAbsBox.x - parentAbsBox.x);
+      decls["top"] = formatPx(nodeAbsBox.y - parentAbsBox.y);
+      decls["width"] = `${Math.max(1, Math.round(nodeAbsBox.width))}px`;
+      decls["height"] = `${Math.max(1, Math.round(nodeAbsBox.height))}px`;
+    } else if (!isSvgNode && localTf.hasLinear) {
+      decls["left"] = "0px";
+      decls["top"] = "0px";
+      decls["width"] = formatPx(nodeWExact);
+      if (nodeHExact > 0) {
+        decls["height"] = formatPx(nodeHExact);
+      }
+      decls["transform-origin"] = "0 0";
+      decls["transform"] = `matrix(${+localTf.a.toFixed(4)}, ${+localTf.c.toFixed(4)}, ${+localTf.b.toFixed(4)}, ${+localTf.d.toFixed(4)}, ${+localTf.tx.toFixed(2)}, ${+localTf.ty.toFixed(2)})`;
+    } else {
+      decls["left"] = `${Math.round(localTf.tx)}px`;
+      decls["top"] = `${Math.round(localTf.ty)}px`;
+      decls["width"] = formatPx(nodeWExact);
+      if (!isSvgNode || nodeH > 0) {
+        decls["height"] = formatPx(nodeHExact);
+      }
+    }
   } else {
-    // In Auto Layout parent
+    // In Auto Layout parent (HORIZONTAL, VERTICAL, or GRID)
     const layoutSizingH = (node as any).layoutSizingHorizontal;
     const layoutSizingV = (node as any).layoutSizingVertical;
     const layoutGrow = (node as any).layoutGrow;
     const layoutAlign = (node as any).layoutAlign;
 
-    if (layoutSizingH === "FILL" || layoutGrow === 1) {
-      decls["flex"] = "1 1 0%";
-      decls["width"] = "100%";
-    } else if (layoutSizingH === "HUG") {
-      decls["width"] = "fit-content";
+    if (parentLayoutMode === "GRID") {
+      const colAnchor = (node as any).gridColumnAnchorIndex;
+      const rowAnchor = (node as any).gridRowAnchorIndex;
+      const colSpan = typeof (node as any).gridColumnSpan === "number" ? (node as any).gridColumnSpan : 1;
+      const rowSpan = typeof (node as any).gridRowSpan === "number" ? (node as any).gridRowSpan : 1;
+      if (typeof colAnchor === "number") {
+        decls["grid-column"] = colSpan > 1 ? `${colAnchor + 1} / span ${colSpan}` : `${colAnchor + 1}`;
+      }
+      if (typeof rowAnchor === "number") {
+        decls["grid-row"] = rowSpan > 1 ? `${rowAnchor + 1} / span ${rowSpan}` : `${rowAnchor + 1}`;
+      }
+
+      if (layoutSizingH === "FILL") {
+        decls["width"] = "100%";
+        decls["min-width"] = "0";
+      } else if (layoutSizingH === "HUG") {
+        decls["width"] = selfIsWrappedHorizontal ? "100%" : "fit-content";
+      } else {
+        decls["width"] = formatPx(nodeWExact);
+      }
+
+      if (layoutSizingV === "FILL") {
+        decls["height"] = "100%";
+      } else if (layoutSizingV === "HUG") {
+        decls["height"] = "fit-content";
+      } else if (node.type !== "TEXT" && (!isSvgNode || nodeH > 0)) {
+        decls["height"] = formatPx(nodeHExact);
+      }
+    } else if (parentLayoutMode === "HORIZONTAL") {
+      if (layoutSizingH === "FILL" || layoutGrow === 1) {
+        if (parentWidthHugging) {
+          decls["flex"] = "1 1 auto";
+        } else {
+          decls["flex"] = "1 1 0%";
+          decls["min-width"] = "0";
+        }
+      } else if (layoutSizingH === "HUG") {
+        decls["width"] = selfIsWrappedHorizontal ? formatPx(nodeWExact) : "fit-content";
+        decls["flex-shrink"] = "0";
+      } else {
+        decls["width"] = formatPx(nodeWExact);
+        decls["flex-shrink"] = "0";
+      }
+
+      if (layoutSizingV === "FILL" || layoutAlign === "STRETCH") {
+        decls["align-self"] = "stretch";
+      } else if (layoutSizingV === "HUG") {
+        decls["height"] = "fit-content";
+      } else if (node.type !== "TEXT" && (!isSvgNode || nodeH > 0)) {
+        decls["height"] = formatPx(nodeHExact);
+      }
     } else {
-      decls["width"] = `${Math.round(node.width)}px`;
-      decls["flex-shrink"] = "0";
+      // Parent is VERTICAL Auto Layout
+      if (layoutSizingH === "FILL" || layoutAlign === "STRETCH") {
+        decls["width"] = "100%";
+        decls["align-self"] = "stretch";
+      } else if (layoutSizingH === "HUG") {
+        decls["width"] = selfIsWrappedHorizontal ? "100%" : "fit-content";
+        if (selfIsWrappedHorizontal && nodeW > 0) {
+          decls["max-width"] = `${nodeW}px`;
+        }
+      } else {
+        decls["width"] = formatPx(nodeWExact);
+      }
+
+      if (layoutSizingV === "FILL" || layoutGrow === 1) {
+        // Use auto flex-basis so a FILL child never collapses to 0px inside min-height/HUG parents
+        decls["flex"] = "1 1 auto";
+      } else if (layoutSizingV === "HUG") {
+        decls["height"] = "fit-content";
+        decls["flex-shrink"] = "0";
+      } else if (node.type !== "TEXT" && (!isSvgNode || nodeH > 0)) {
+        decls["height"] = formatPx(nodeHExact);
+        decls["flex-shrink"] = "0";
+      }
     }
 
-    if (layoutSizingV === "FILL" || layoutAlign === "STRETCH") {
-      decls["align-self"] = "stretch";
-    } else if (layoutSizingV === "HUG") {
-      decls["height"] = "fit-content";
-    } else if (node.type !== "TEXT") {
-      decls["height"] = `${Math.round(node.height)}px`;
-      decls["flex-shrink"] = "0";
+    if (!isSvgNode && localTf.hasLinear) {
+      decls["transform-origin"] = "center center";
+      decls["transform"] = `matrix(${+localTf.a.toFixed(4)}, ${+localTf.c.toFixed(4)}, ${+localTf.b.toFixed(4)}, ${+localTf.d.toFixed(4)}, 0, 0)`;
     }
   }
 
@@ -423,14 +719,16 @@ async function convertNode(
     decls["opacity"] = `${+(node as any).opacity.toFixed(2)}`;
   }
 
-  // Corner Radius, Strokes & Effects
-  if ("cornerRadius" in node || "topLeftRadius" in node) {
+  // Corner Radius, Strokes & Effects (skip box-level border/radius on SVG-exported vectors, since SVG embeds exact strokes)
+  if (!isSvgNode && ("cornerRadius" in node || "topLeftRadius" in node)) {
     const cr = parseCornerRadiusToCss(node);
     if (cr.borderRadius) decls["border-radius"] = cr.borderRadius;
   }
-  if ("strokes" in node) {
+  if (!isSvgNode && "strokes" in node) {
     const strokes = parseStrokesToCss(node as any);
-    if (strokes.border) decls["border"] = strokes.border;
+    for (const [k, v] of Object.entries(strokes)) {
+      decls[k] = v;
+    }
   }
   if ("effects" in node && Array.isArray((node as any).effects)) {
     const fx = parseEffectsToCss((node as any).effects);
@@ -447,13 +745,38 @@ async function convertNode(
 
     const className = ctx.getUniqueClassName(node.name, "text");
 
-    // Typography
-    if (textNode.fontName !== figma.mixed) {
-      decls["font-family"] = `"${textNode.fontName.family}", sans-serif`;
-      decls["font-weight"] = parseFontWeight(textNode.fontName.style);
+    let resolvedFontName: FontName | null = textNode.fontName !== figma.mixed ? textNode.fontName : null;
+    let resolvedFontSize: number | null = typeof textNode.fontSize === "number" ? textNode.fontSize : null;
+    let resolvedFills: readonly Paint[] | null = Array.isArray(textNode.fills) ? textNode.fills : null;
+
+    let segments: ExportTextSegment[] = [];
+    if (typeof textNode.getStyledTextSegments === "function") {
+      try {
+        segments = textNode.getStyledTextSegments([
+          "fontName",
+          "fontSize",
+          "fills",
+          "textDecoration",
+        ]);
+      } catch { }
     }
-    if (typeof textNode.fontSize === "number") {
-      decls["font-size"] = `${Math.round(textNode.fontSize)}px`;
+
+    if (!resolvedFontName && segments[0]?.fontName) {
+      resolvedFontName = segments[0].fontName;
+    }
+    if (resolvedFontSize === null && typeof segments[0]?.fontSize === "number") {
+      resolvedFontSize = segments[0].fontSize;
+    }
+    if (!resolvedFills && Array.isArray(segments[0]?.fills)) {
+      resolvedFills = segments[0].fills;
+    }
+
+    if (resolvedFontName) {
+      decls["font-family"] = `"${resolvedFontName.family}", sans-serif`;
+      decls["font-weight"] = parseFontWeight(resolvedFontName.style);
+    }
+    if (resolvedFontSize !== null) {
+      decls["font-size"] = `${Math.round(resolvedFontSize)}px`;
     }
     if (textNode.lineHeight !== figma.mixed) {
       const lh = textNode.lineHeight;
@@ -490,19 +813,39 @@ async function convertNode(
     } else if (textNode.textCase === "TITLE") {
       decls["text-transform"] = "capitalize";
     }
+    if (textNode.textDecoration === "UNDERLINE") {
+      decls["text-decoration"] = "underline";
+    } else if (textNode.textDecoration === "STRIKETHROUGH") {
+      decls["text-decoration"] = "line-through";
+    }
+    if (textNode.textAutoResize === "WIDTH_AND_HEIGHT") {
+      decls["white-space"] = "pre";
+    } else {
+      decls["white-space"] = "pre-wrap";
+      decls["word-break"] = "break-word";
+    }
 
-    // Text color
-    if (Array.isArray(textNode.fills) && textNode.fills.length > 0) {
-      const fill = textNode.fills.find((f) => f.visible !== false && f.type === "SOLID") as SolidPaint | undefined;
-      if (fill) {
-        decls["color"] = colorToCssRgba(fill.color, fill.opacity ?? 1);
+    // Text fill (solid or multi-layer gradient)
+    if (resolvedFills && resolvedFills.length > 0) {
+      const textFill = parseFillsToCss(resolvedFills);
+      const gradLayers = (textFill.backgroundLayers || []).filter((l) => l !== IMAGE_LAYER_TOKEN);
+      if (gradLayers.length > 0) {
+        decls["background-image"] = gradLayers.join(", ");
+        if (textFill.backgroundColor) {
+          decls["background-color"] = textFill.backgroundColor;
+        }
+        decls["-webkit-background-clip"] = "text";
+        decls["background-clip"] = "text";
+        decls["-webkit-text-fill-color"] = "transparent";
+      } else if (textFill.backgroundColor) {
+        decls["color"] = textFill.backgroundColor;
       }
     }
 
     ctx.addRule(`.${className}`, decls);
 
     // Semantic tag choice
-    const fontSize = typeof textNode.fontSize === "number" ? textNode.fontSize : 16;
+    const fontSize = resolvedFontSize ?? 16;
     const nameLower = node.name.toLowerCase();
     let tag = "p";
 
@@ -518,30 +861,38 @@ async function convertNode(
       tag = "span";
     }
 
-    const formattedContent = escapeHtml(characters).replace(/\n/g, "<br />\n" + indent + "  ");
+    let formattedContent = "";
+    if (segments.length > 1) {
+      formattedContent = segments
+        .map((seg) => {
+          const normalized = seg.characters.replace(/\r\n|\r|\u2028|\u2029/g, "\n");
+          const textHtml = escapeHtml(normalized).replace(/\n/g, "<br />");
+          const segStyle = buildTextSegmentInlineStyle(seg);
+          return segStyle ? `<span style="${segStyle}">${textHtml}</span>` : textHtml;
+        })
+        .join("");
+    } else {
+      const normalized = characters.replace(/\r\n|\r|\u2028|\u2029/g, "\n");
+      formattedContent = escapeHtml(normalized).replace(/\n/g, "<br />");
+    }
     return `${indent}<${tag} class="${className}">${formattedContent}</${tag}>\n`;
   }
 
-  // ─── 2. VECTOR / ICON NODES ──────────────────────────────────
-  if (
-    node.type === "VECTOR" ||
-    node.type === "BOOLEAN_OPERATION" ||
-    node.type === "STAR" ||
-    node.type === "POLYGON"
-  ) {
+  // ─── 2. VECTOR / ICON / LINE NODES ───────────────────────────
+  if (isSvgNode) {
     try {
       const svgBytes = await node.exportAsync({ format: "SVG" });
       let svgContent = bytesToUtf8(svgBytes);
 
       // Clean up SVG tag
       svgContent = svgContent.replace(/<\?xml[^>]*\?>/gi, "").trim();
-      const className = ctx.getUniqueClassName(node.name, "icon");
-      decls["display"] = "inline-block";
-      decls["vertical-align"] = "middle";
+      const className = ctx.getUniqueClassName(node.name, node.type === "LINE" ? "divider" : "icon");
+      decls["display"] = "block";
+      decls["overflow"] = "visible";
       ctx.addRule(`.${className}`, decls);
 
       // Add class to SVG root
-      svgContent = svgContent.replace(/<svg\b([^>]*)>/i, `<svg class="${className}" $1>`);
+      svgContent = svgContent.replace(/<svg\b([^>]*)>/i, `<svg class="${className}"$1>`);
       return `${indent}${svgContent}\n`;
     } catch {
       const className = ctx.getUniqueClassName(node.name, "vector");
@@ -556,14 +907,18 @@ async function convertNode(
     decls["border-radius"] = "50%";
   }
 
-  // Check fills
+  // Check fills (preserve base background-color separately from layered background-image!)
   const fills = "fills" in node && Array.isArray((node as any).fills) ? (node as any).fills : [];
   const fillResult = parseFillsToCss(fills);
-  if (fillResult.backgroundColor) decls["background-color"] = fillResult.backgroundColor;
-  if (fillResult.background) decls["background"] = fillResult.background;
+  if (fillResult.backgroundColor) {
+    decls["background-color"] = fillResult.backgroundColor;
+  }
 
   const isContainer = "children" in node;
-  const childCount = isContainer ? ((node as any).children?.length || 0) : 0;
+  const visibleChildren = isContainer
+    ? (((node as any).children as SceneNode[]) || []).filter((c) => c.visible !== false)
+    : [];
+  const childCount = visibleChildren.length;
   const imageFill = fillResult.imageFill;
 
   const isNamedAsImage =
@@ -573,8 +928,8 @@ async function convertNode(
     node.name.toLowerCase().includes("picture") ||
     node.name.toLowerCase().includes("img");
 
-  // CASE A: Node is an image element (Rectangle or childless Frame with Image fill or named image)
-  if (imageFill || (isNamedAsImage && (!isContainer || childCount === 0))) {
+  // CASE A: Leaf image element (only when NOT a container with visible children!)
+  if ((!isContainer || childCount === 0) && (imageFill || isNamedAsImage)) {
     const base64 = await exportNodeOrPaintImage(node, imageFill);
     if (base64) {
       const asset = ctx.registerAsset(node.name, base64);
@@ -585,36 +940,90 @@ async function convertNode(
     }
   }
 
-  // ─── 4. FRAMES / GROUPS / CONTAINERS ─────────────────────────
-  const currentLayoutMode: "NONE" | "HORIZONTAL" | "VERTICAL" =
-    "layoutMode" in node && typeof (node as any).layoutMode === "string"
-      ? (node as any).layoutMode
-      : "NONE";
-
-  if (isContainer) {
-    // If container HAS an image fill and has children (e.g. Hero Section with background photo):
-    if (imageFill) {
+  // Apply non-leaf/non-img background layers (gradients + optional container background photo)
+  if (fillResult.backgroundLayers && fillResult.backgroundLayers.length > 0) {
+    let imageCssUrl: string | null = null;
+    if (imageFill && isContainer) {
       const base64 = await exportNodeOrPaintImage(node, imageFill);
       if (base64) {
         const asset = ctx.registerAsset(`${node.name}-bg`, base64);
-        decls["background-image"] = `url('${asset.relativePath}')`;
-        decls["background-size"] = "cover";
-        decls["background-position"] = "center";
+        imageCssUrl = `url('${asset.relativePath}')`;
+      }
+    }
+    const resolvedLayers = fillResult.backgroundLayers
+      .map((layer) => (layer === IMAGE_LAYER_TOKEN ? imageCssUrl : layer))
+      .filter((layer): layer is string => Boolean(layer));
+
+    if (resolvedLayers.length > 0) {
+      decls["background-image"] = resolvedLayers.join(", ");
+      if (imageCssUrl) {
+        decls["background-size"] = resolvedLayers.map((l) => (l.startsWith("url(") ? "cover" : "100% 100%")).join(", ");
+        decls["background-position"] = resolvedLayers.map((l) => (l.startsWith("url(") ? "center" : "0 0")).join(", ");
         decls["background-repeat"] = "no-repeat";
       }
     }
+  }
 
+  // ─── 4. FRAMES / GROUPS / CONTAINERS ─────────────────────────
+  if (isContainer) {
     if ((node as any).clipsContent) {
       decls["overflow"] = "hidden";
     }
 
-    if (currentLayoutMode === "HORIZONTAL" || currentLayoutMode === "VERTICAL") {
+    if (currentLayoutMode === "GRID") {
+      decls["display"] = "grid";
+
+      const colSizes = (node as any).gridColumnSizes as Array<{ type: string; value?: number }> | undefined;
+      const colCount = (node as any).gridColumnCount as number | undefined;
+      if (Array.isArray(colSizes) && colSizes.length > 0) {
+        decls["grid-template-columns"] = colSizes
+          .map((t) => (t.type === "FIXED" && typeof t.value === "number" ? `${Math.round(t.value)}px` : "minmax(0, 1fr)"))
+          .join(" ");
+      } else if (typeof colCount === "number" && colCount > 0) {
+        decls["grid-template-columns"] = `repeat(${colCount}, minmax(0, 1fr))`;
+      }
+
+      const rowSizes = (node as any).gridRowSizes as Array<{ type: string; value?: number }> | undefined;
+      if (Array.isArray(rowSizes) && rowSizes.some((t) => t.type === "FIXED")) {
+        decls["grid-template-rows"] = rowSizes
+          .map((t) => (t.type === "FIXED" && typeof t.value === "number" ? `${Math.round(t.value)}px` : "auto"))
+          .join(" ");
+      }
+
+      const colGap = (node as any).gridColumnGap;
+      const rowGap = (node as any).gridRowGap;
+      if (typeof colGap === "number" && colGap > 0) decls["column-gap"] = `${Math.round(colGap)}px`;
+      if (typeof rowGap === "number" && rowGap > 0) decls["row-gap"] = `${Math.round(rowGap)}px`;
+
+      const pt = Math.round((node as any).paddingTop || 0);
+      const pr = Math.round((node as any).paddingRight || 0);
+      const pb = Math.round((node as any).paddingBottom || 0);
+      const pl = Math.round((node as any).paddingLeft || 0);
+      if (pt || pr || pb || pl) {
+        if (pt === pr && pr === pb && pb === pl) decls["padding"] = `${pt}px`;
+        else if (pt === pb && pr === pl) decls["padding"] = `${pt}px ${pr}px`;
+        else decls["padding"] = `${pt}px ${pr}px ${pb}px ${pl}px`;
+      }
+    } else if (currentLayoutMode === "HORIZONTAL" || currentLayoutMode === "VERTICAL") {
       decls["display"] = "flex";
       decls["flex-direction"] = currentLayoutMode === "VERTICAL" ? "column" : "row";
 
+      const isWrapped = currentLayoutMode === "HORIZONTAL" && (node as any).layoutWrap === "WRAP";
+      if (isWrapped) {
+        decls["flex-wrap"] = "wrap";
+      }
+
       // Gap
       const itemSpacing = (node as any).itemSpacing;
-      if (typeof itemSpacing === "number" && itemSpacing > 0) {
+      const counterSpacing = (node as any).counterAxisSpacing;
+      if (isWrapped && typeof counterSpacing === "number" && counterSpacing !== itemSpacing) {
+        if (typeof itemSpacing === "number" && itemSpacing > 0) {
+          decls["column-gap"] = `${Math.round(itemSpacing)}px`;
+        }
+        if (counterSpacing > 0) {
+          decls["row-gap"] = `${Math.round(counterSpacing)}px`;
+        }
+      } else if (typeof itemSpacing === "number" && itemSpacing > 0) {
         decls["gap"] = `${Math.round(itemSpacing)}px`;
       }
 
@@ -632,9 +1041,10 @@ async function convertNode(
       else if (counterAlign === "BASELINE") decls["align-items"] = "baseline";
       else decls["align-items"] = "flex-start";
 
-      // Flex Wrap
-      if ((node as any).layoutWrap === "WRAP") {
-        decls["flex-wrap"] = "wrap";
+      if (isWrapped && (node as any).counterAxisAlignContent === "SPACE_BETWEEN") {
+        decls["align-content"] = "space-between";
+      } else if (isWrapped) {
+        decls["align-content"] = "flex-start";
       }
 
       // Padding
@@ -652,7 +1062,7 @@ async function convertNode(
           decls["padding"] = `${pt}px ${pr}px ${pb}px ${pl}px`;
         }
       }
-    } else if (!isRoot && (node as any).children && (node as any).children.length > 0) {
+    } else if (!isRoot && childCount > 0) {
       decls["position"] = isAbsoluteChild ? "absolute" : "relative";
     }
   }
@@ -666,10 +1076,18 @@ async function convertNode(
     tag = "footer";
   } else if (nameLower.includes("section") || nameLower.includes("hero")) {
     tag = "section";
-  } else if (nameLower.includes("button") || nameLower.includes("btn") || nameLower.includes("cta")) {
+  } else if (
+    (nameLower.includes("button") || nameLower.includes("btn") || nameLower.includes("cta")) &&
+    (!isContainer || (nodeW <= 360 && nodeH <= 90))
+  ) {
     tag = "button";
     decls["cursor"] = "pointer";
     decls["border"] = decls["border"] || "none";
+    if (!decls["background-color"] && !decls["background-image"]) {
+      decls["background-color"] = "transparent";
+    }
+    decls["color"] = decls["color"] || "inherit";
+    decls["font-family"] = decls["font-family"] || "inherit";
   } else if (nameLower.includes("card") || nameLower.includes("article")) {
     tag = "article";
   }
@@ -680,9 +1098,28 @@ async function convertNode(
   // Recurse children
   let childrenHtml = "";
   if (isContainer) {
+    const childOrigin =
+      node.type === "GROUP"
+        ? { x: node.x, y: node.y }
+        : { x: 0, y: 0 };
+    const selfIsWidthHugging =
+      currentLayoutMode === "HORIZONTAL" &&
+      (node as any).layoutSizingHorizontal === "HUG" &&
+      !selfIsWrappedHorizontal;
+    const selfHasLinear = parentHasLinear || localTf.hasLinear;
     const children = (node as any).children as SceneNode[];
     for (const child of children) {
-      childrenHtml += await convertNode(child, ctx, currentLayoutMode, false, indent + "  ");
+      childrenHtml += await convertNode(
+        child,
+        ctx,
+        currentLayoutMode,
+        false,
+        indent + "  ",
+        childOrigin,
+        node,
+        selfHasLinear,
+        selfIsWidthHugging
+      );
     }
   }
 

@@ -421,7 +421,15 @@ function configureAutoLayoutRecursively(
 
     // Sticky / fixed header scrolling wrapper configuration for the main page frame
     if (parentUiNode === null) {
-      try {
+      const rootFlowKids = (uiNode.children || []).filter(
+        (c: any) => c?.style?.position !== "absolute" && c?.style?.position !== "fixed"
+      );
+      const keepRootNonAuto =
+        uiNode.layout?.direction === "NONE" || rootFlowKids.length === 0;
+      if (keepRootNonAuto) {
+        // Freeform / absolute-positioned root: preserve exact dimensions and avoid collapsing height to 0.01px!
+        frame.layoutMode = "NONE";
+      } else try {
         const isHorizontalRoot = uiNode.layout?.direction === "HORIZONTAL";
         frame.layoutMode = isHorizontalRoot ? "HORIZONTAL" : "VERTICAL";
         frame.primaryAxisSizingMode = isHorizontalRoot ? "FIXED" : "AUTO";
@@ -463,7 +471,7 @@ function configureAutoLayoutRecursively(
                 child.x = childUiNode.bounds.x;
                 child.y = childUiNode.bounds.y;
               }
-            } catch (_) {}
+            } catch (_) { }
           }
         }
         if (fixedCount > 0) {

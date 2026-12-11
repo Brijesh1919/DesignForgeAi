@@ -97,9 +97,11 @@ export const App: React.FC = () => {
 
   const isStudioMode =
     inputMode === "export-code" ||
+    inputMode === "html-css" ||
     inputMode === "3d-presets" ||
     inputMode === "3d-mockup" ||
-    inputMode === "tokens-studio";
+    inputMode === "tokens-studio" ||
+    Boolean(htmlContent || cssContent);
 
   return (
     <div className="app" data-theme={settings.theme === "system" ? "dark" : settings.theme}>
@@ -178,12 +180,12 @@ export const App: React.FC = () => {
               ) : inputMode === "html-css" && !htmlContent && !cssContent ? (
                 <CodeWorkspace />
               ) : selectedImage && (htmlContent || cssContent) ? (
-                <div style={{ display: "flex", gap: "16px", height: "620px", width: "100%", overflow: "hidden" }}>
+                <div style={{ display: "flex", gap: "12px", flex: 1, minHeight: 0, width: "100%", overflow: "hidden" }}>
                   {/* Left Pane: Original Screenshot */}
                   <div
                     className="card"
                     style={{
-                      flex: 1,
+                      flex: "0 0 280px",
                       display: "flex",
                       flexDirection: "column",
                       padding: "12px",
@@ -191,6 +193,7 @@ export const App: React.FC = () => {
                       border: "1px solid var(--border-default)",
                       borderRadius: "var(--radius-md)",
                       overflow: "hidden",
+                      minHeight: 0,
                     }}
                   >
                     <h4 style={{ margin: "0 0 8px 0", fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)" }}>
@@ -199,6 +202,7 @@ export const App: React.FC = () => {
                     <div
                       style={{
                         flex: 1,
+                        minHeight: 0,
                         overflow: "auto",
                         display: "flex",
                         alignItems: "center",
@@ -223,7 +227,7 @@ export const App: React.FC = () => {
                   </div>
 
                   {/* Right Pane: Code Workspace */}
-                  <div style={{ flex: 1.2, display: "flex", flexDirection: "column", overflow: "auto" }}>
+                  <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
                     <CodeWorkspace />
                   </div>
                 </div>

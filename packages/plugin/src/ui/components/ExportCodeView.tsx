@@ -144,6 +144,17 @@ export const ExportCodeView: React.FC = () => {
           setNodeCount(msg.payload.nodeCount || 0);
           setAssets(msg.payload.assets || []);
           setExtractError(null);
+          if (msg.payload.width && msg.payload.height) {
+            setSelectedFrame((prev) => ({
+              id: msg.payload.nodeId || prev?.id || "",
+              name: msg.payload.frameName || prev?.name || "Component",
+              type: prev?.type || "FRAME",
+              width: msg.payload.width,
+              height: msg.payload.height,
+              childrenCount: prev?.childrenCount ?? 0,
+              layoutMode: prev?.layoutMode,
+            }));
+          }
         } else {
           setExtractError(msg.payload?.error || "Failed to extract code from frame.");
         }
@@ -778,7 +789,7 @@ export const ExportCodeView: React.FC = () => {
                       opacity: 0.85,
                     }}
                   >
-                    {opt.description}
+                    {opt.desc}
                   </span>
                 </div>
               );

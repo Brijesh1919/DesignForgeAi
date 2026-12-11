@@ -496,18 +496,42 @@ function traverseDOM(
   element: HTMLElement,
   win: Window,
   parentRect: DOMRect | { left: number; top: number },
-  options: DOMExtractorOptions
+  options: DOMExtractorOptions,
+  parentHasTransform = false
 ): UINode | null {
   const style = win.getComputedStyle(element);
   if (!isVisible(element, style)) {
     return null;
   }
 
+  const isSVG =
+    element.localName?.toLowerCase() === "svg" ||
+    element.tagName.toLowerCase() === "svg" ||
+    ((win as any).SVGElement && element instanceof (win as any).SVGElement && element.tagName.toLowerCase() === "svg");
+
   const rect = element.getBoundingClientRect();
-  const x = Math.round(rect.left - parentRect.left);
-  const y = Math.round(rect.top - parentRect.top);
+  let x = Math.round(rect.left - parentRect.left);
+  let y = Math.round(rect.top - parentRect.top);
   let width = Math.max(1, Math.round(rect.width));
   let height = Math.max(1, Math.round(rect.height));
+
+  if (parentHasTransform) {
+    if (!isSVG && element.offsetParent === element.parentElement) {
+      x = Math.round(element.offsetLeft);
+      y = Math.round(element.offsetTop);
+      if (element.offsetWidth > 0) width = Math.max(1, Math.round(element.offsetWidth));
+      if (element.offsetHeight > 0) height = Math.max(1, Math.round(element.offsetHeight));
+    } else if (isSVG && style.position === "absolute") {
+      const cssL = parseFloat(style.left || "");
+      const cssT = parseFloat(style.top || "");
+      const cssW = parseFloat(style.width || "");
+      const cssH = parseFloat(style.height || "");
+      if (Number.isFinite(cssL)) x = Math.round(cssL);
+      if (Number.isFinite(cssT)) y = Math.round(cssT);
+      if (Number.isFinite(cssW) && cssW > 0) width = Math.max(1, Math.round(cssW));
+      if (Number.isFinite(cssH) && cssH > 0) height = Math.max(1, Math.round(cssH));
+    }
+  }
 
   const classNameStr = element.className && typeof element.className === 'string' ? '.' + element.className.trim().replace(/\s+/g, '.') : '';
   const nodeIdentifier = `${element.tagName.toLowerCase()}${element.id ? '#' + element.id : ''}${classNameStr}`;
@@ -532,11 +556,61 @@ function traverseDOM(
     name = `${element.tagName.toLowerCase()}${id}${classes}` || name;
   }
 
+  let hasOwnTransform = false;
+  if (style.transform && style.transform !== "none" && !isSVG) {
+    const m = style.transform.match(/^matrix\(([^)]+)\)$/);
+    if (m && m[1]) {
+      const nums = m[1].split(",").map((v) => parseFloat(v.trim()));
+      if (nums.length === 6 && nums.every((n) => Number.isFinite(n))) {
+        const [a, b, c, d, tx, ty] = nums as [number, number, number, number, number, number];
+        const angleRad = Math.atan2(b, a);
+        const angleDeg = +(angleRad * (180 / Math.PI)).toFixed(2);
+        const scaleX = Math.hypot(a, b);
+        const scaleY = Math.hypot(c, d);
+        if (
+          Math.abs(angleDeg) > 0.25 &&
+          Math.abs(scaleX - 1) < 0.05 &&
+          Math.abs(scaleY - 1) < 0.05
+        ) {
+          hasOwnTransform = true;
+          const rawW = parsePixelValue(style.width) || element.offsetWidth || width;
+          const rawH = parsePixelValue(style.height) || element.offsetHeight || height;
+          if (rawW > 0 && rawH > 0) {
+            const originParts = (style.transformOrigin || "0px 0px").trim().split(/\s+/);
+            const parsedOx = parseFloat(originParts[0] || "");
+            const parsedOy = parseFloat(originParts[1] || "");
+            const ox = Number.isFinite(parsedOx) ? parsedOx : rawW / 2;
+            const oy = Number.isFinite(parsedOy) ? parsedOy : rawH / 2;
+            width = Math.max(1, Math.round(rawW));
+            height = Math.max(1, Math.round(rawH));
+            (style as any)._extractedRotation = angleDeg;
+
+            if (parentHasTransform) {
+              const p0x = ox + a * (0 - ox) + c * (0 - oy) + tx;
+              const p0y = oy + b * (0 - ox) + d * (0 - oy) + ty;
+              (style as any)._rotatedTopLeftX = Math.round(x + p0x);
+              (style as any)._rotatedTopLeftY = Math.round(y + p0y);
+            } else {
+              const xformPt = (px: number, py: number) => ({
+                x: ox + a * (px - ox) + c * (py - oy),
+                y: oy + b * (px - ox) + d * (py - oy),
+              });
+              const p0 = xformPt(0, 0);
+              const corners = [p0, xformPt(rawW, 0), xformPt(0, rawH), xformPt(rawW, rawH)];
+              const minCx = Math.min(...corners.map((p) => p.x));
+              const minCy = Math.min(...corners.map((p) => p.y));
+              (style as any)._rotatedTopLeftX = Math.round(rect.left - parentRect.left + (p0.x - minCx));
+              (style as any)._rotatedTopLeftY = Math.round(rect.top - parentRect.top + (p0.y - minCy));
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Determine Type
   let type: UINode["type"] = "FRAME";
   let svgContent: string | undefined = undefined;
-
-  const isSVG = element.localName?.toLowerCase() === "svg" || element.tagName.toLowerCase() === "svg" || ((win as any).SVGElement && element instanceof (win as any).SVGElement && element.tagName.toLowerCase() === "svg");
 
   if (element.tagName.toUpperCase() === "IMG") {
     type = "IMAGE";
@@ -821,8 +895,11 @@ function traverseDOM(
       const child2 = flowChildren[1]!.getBoundingClientRect();
       const isVertical = Math.abs(child2.top - child1.top) > Math.abs(child2.left - child1.left);
       direction = isVertical ? "VERTICAL" : "HORIZONTAL";
-    } else {
+    } else if (flowChildren.length === 1) {
       direction = "VERTICAL";
+    } else {
+      // Container with only position:absolute / fixed children must stay NONE (freeform), not VERTICAL Auto Layout
+      direction = "NONE";
     }
   }
 
@@ -890,11 +967,15 @@ function traverseDOM(
 
   const children: UINode[] = [];
 
+  const finalX = typeof (style as any)._rotatedTopLeftX === "number" ? (style as any)._rotatedTopLeftX : x;
+  const finalY = typeof (style as any)._rotatedTopLeftY === "number" ? (style as any)._rotatedTopLeftY : y;
+  const extractedRotation = typeof (style as any)._extractedRotation === "number" ? (style as any)._extractedRotation : undefined;
+
   const node: UINode = {
     type,
     name,
     role,
-    bounds: { x, y, width, height },
+    bounds: { x: finalX, y: finalY, width, height },
     layout: {
       direction,
       primaryAxisSizing,
@@ -935,6 +1016,7 @@ function traverseDOM(
       position: style.position,
       zIndex,
       objectFit: style.objectFit || undefined,
+      ...(extractedRotation !== undefined ? { rotation: extractedRotation } : {}),
     } as any,
     text,
     imageRef,
@@ -951,7 +1033,13 @@ function traverseDOM(
     const childNodes = Array.from(element.childNodes);
     for (const childNode of childNodes) {
       if (childNode.nodeType === Node.ELEMENT_NODE) {
-        const childUINode = traverseDOM(childNode as HTMLElement, win, rect, options);
+        const childUINode = traverseDOM(
+          childNode as HTMLElement,
+          win,
+          rect,
+          options,
+          parentHasTransform || hasOwnTransform
+        );
         if (childUINode) {
           children.push(childUINode);
         }
@@ -1030,6 +1118,21 @@ function detectViewportWidth(html: string, css: string, preset?: string): number
     }
   }
 
+  // If HTML has a single top-level wrapper element whose CSS rule specifies max-width / width, honor it
+  const firstClassMatch = html.trim().match(/^<[a-z0-9-]+\b[^>]*\bclass=["']([^"'\s]+)[^"']*["']/i);
+  if (firstClassMatch && firstClassMatch[1]) {
+    const escapedCls = firstClassMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const ruleMatch = css.match(new RegExp(`\\.${escapedCls}\\s*\\{([^}]*)\\}`, "i"));
+    if (ruleMatch && ruleMatch[1]) {
+      const body = ruleMatch[1];
+      const wMatch = body.match(/(?:max-width|width)\s*:\s*(\d+)px/i);
+      if (wMatch && wMatch[1]) {
+        const w = parseInt(wMatch[1], 10);
+        if (w >= 280 && w < 5000) return w;
+      }
+    }
+  }
+
   const inlineWidthMatch = html.match(/style=["'][^"']*width\s*:\s*(\d+)px/i);
   if (inlineWidthMatch && inlineWidthMatch[1]) {
     const w = parseInt(inlineWidthMatch[1], 10);
@@ -1037,6 +1140,58 @@ function detectViewportWidth(html: string, css: string, preset?: string): number
   }
 
   return 1440;
+}
+
+/**
+ * Rewrites CSS class identifiers starting with a digit (e.g. `.3d-card`, `.9-41`, `.-1`)
+ * in BOTH selector blocks (outside `{...}` declarations) and HTML `class="..."` attributes,
+ * because standard CSS drops rules whose unescaped class names start with a digit.
+ */
+export function sanitizeDigitLeadingCssClasses(
+  html: string,
+  css: string
+): { html: string; css: string } {
+  const rewriteSelectorCss = (rawCss: string): string => {
+    let out = "";
+    let depth = 0;
+    let segmentStart = 0;
+    for (let i = 0; i < rawCss.length; i++) {
+      const ch = rawCss[i];
+      if (ch === "{") {
+        if (depth === 0) {
+          const selectorPart = rawCss.slice(segmentStart, i);
+          out += selectorPart.replace(/\.((?:-\d|\d)[a-zA-Z0-9_-]*)/g, ".df-$1");
+          segmentStart = i;
+        }
+        depth++;
+      } else if (ch === "}") {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) {
+          out += rawCss.slice(segmentStart, i + 1);
+          segmentStart = i + 1;
+        }
+      }
+    }
+    out += rawCss.slice(segmentStart);
+    return out;
+  };
+
+  const sanitizedCss = rewriteSelectorCss(css);
+
+  let sanitizedHtml = html.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+    (_m, open, innerCss, close) => `${open}${rewriteSelectorCss(innerCss)}${close}`
+  );
+
+  sanitizedHtml = sanitizedHtml.replace(/\bclass=(["'])([^"']*)\1/gi, (_m, q, clsList: string) => {
+    const fixed = clsList
+      .split(/\s+/)
+      .map((tok) => (/^(?:-\d|\d)[a-zA-Z0-9_-]*$/.test(tok) ? `df-${tok}` : tok))
+      .join(" ");
+    return `class=${q}${fixed}${q}`;
+  });
+
+  return { html: sanitizedHtml, css: sanitizedCss };
 }
 
 /**
@@ -1229,11 +1384,12 @@ export function extractDesignFromHtmlCss(
 ): Promise<DesignAnalysis> {
   return new Promise((resolve, reject) => {
     try {
-      const { html: cleanHtml, cssFromHtml, headTags, bodyAttrs } = cleanAndNormalizeHtml(html);
-      const combinedCss = (css + (cssFromHtml ? "\n" + cssFromHtml : ""))
+      const { html: rawCleanHtml, cssFromHtml, headTags, bodyAttrs } = cleanAndNormalizeHtml(html);
+      const rawCombinedCss = (css + (cssFromHtml ? "\n" + cssFromHtml : ""))
         .replace(/^```css\s*/i, "")
         .replace(/\s*```$/i, "")
         .trim();
+      const { html: cleanHtml, css: combinedCss } = sanitizeDigitLeadingCssClasses(rawCleanHtml, rawCombinedCss);
 
       if (!cleanHtml.trim()) {
         reject(new Error("HTML content is empty"));

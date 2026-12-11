@@ -124,18 +124,44 @@ export function htmlToJsx(html: string): string {
   // 3. Self-close void HTML tags
   const voidTags = ["img", "input", "br", "hr", "meta", "link", "area", "base", "col", "embed", "param", "source", "track", "wbr"];
   for (const tag of voidTags) {
-    const regex = new RegExp(`<(${tag})\\b([^>]*[^/])>`, "gi");
-    jsx = jsx.replace(regex, "<$1$2 />");
+    const regex = new RegExp(`<(${tag})\\b([^>]*)>`, "gi");
+    jsx = jsx.replace(regex, (m, t: string, attrs: string) => {
+      if (attrs.trimEnd().endsWith("/")) return m;
+      return `<${t}${attrs} />`;
+    });
   }
 
   // 4. Self-close SVG tags
-  const svgVoidTags = ["path", "circle", "rect", "line", "polygon", "polyline", "ellipse", "stop", "use"];
+  const svgVoidTags = ["path", "circle", "rect", "line", "polygon", "polyline", "ellipse", "stop", "use", "feFlood", "feColorMatrix", "feOffset", "feGaussianBlur", "feComposite", "feBlend"];
   for (const tag of svgVoidTags) {
-    const regex = new RegExp(`<(${tag})\\b([^>]*[^/])>`, "gi");
-    jsx = jsx.replace(regex, "<$1$2 />");
+    const regex = new RegExp(`<(${tag})\\b([^>]*)>`, "gi");
+    jsx = jsx.replace(regex, (m, t: string, attrs: string) => {
+      if (attrs.trimEnd().endsWith("/")) return m;
+      return `<${t}${attrs} />`;
+    });
   }
 
-  // 5. Convert SVG hyphenated attributes to camelCase
+  // 5. Convert inline style="..." strings (e.g. mixed-text spans) to JSX style={{ ... }}
+  jsx = jsx.replace(/\bstyle="([^"]*)"/g, (_m, styleStr: string) => {
+    const entries = styleStr
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((pair) => {
+        const colon = pair.indexOf(":");
+        if (colon === -1) return null;
+        const prop = pair
+          .slice(0, colon)
+          .trim()
+          .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+        const val = pair.slice(colon + 1).trim().replace(/'/g, "\\'");
+        return `${prop}: '${val}'`;
+      })
+      .filter(Boolean);
+    return entries.length > 0 ? `style={{ ${entries.join(", ")} }}` : "";
+  });
+
+  // 6. Convert SVG hyphenated/namespaced attributes to camelCase
   const svgAttrs: Record<string, string> = {
     "stroke-width": "strokeWidth",
     "stroke-linecap": "strokeLinecap",
@@ -150,12 +176,17 @@ export function htmlToJsx(html: string): string {
     "clip-path": "clipPath",
     "stop-color": "stopColor",
     "stop-opacity": "stopOpacity",
+    "flood-color": "floodColor",
+    "flood-opacity": "floodOpacity",
+    "color-interpolation-filters": "colorInterpolationFilters",
+    "xmlns:xlink": "xmlnsXlink",
+    "xlink:href": "xlinkHref",
   };
   for (const [hyphenated, camel] of Object.entries(svgAttrs)) {
     jsx = jsx.split(hyphenated + "=").join(camel + "=");
   }
 
-  // 6. Convert inline HTML comments to JSX comments
+  // 7. Convert inline HTML comments to JSX comments
   jsx = jsx.replace(/<!--([\s\S]*?)-->/g, "{/* $1 */}");
 
   return jsx;
@@ -252,8 +283,47 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     else if (fw === "nowrap") classes.push("flex-nowrap");
   }
 
+  if (decl["flex"] === "1 1 0%" || decl["flex"] === "1") classes.push("flex-1");
+  else if (decl["flex"] === "1 1 auto") classes.push("flex-auto");
   if (decl["flex-shrink"] === "0") classes.push("shrink-0");
   if (decl["flex-grow"] === "1") classes.push("grow");
+  if (decl["align-self"] === "stretch") classes.push("self-stretch");
+
+  // Grid template / placement
+  if (decl["grid-template-columns"]) {
+    const gtc = decl["grid-template-columns"].trim();
+    const repeatMatch = gtc.match(/^repeat\((\d+),\s*minmax\(0,\s*1fr\)\)$/);
+    if (repeatMatch) {
+      classes.push(`grid-cols-${repeatMatch[1]}`);
+    } else {
+      classes.push(`grid-cols-[${gtc.replace(/\s+/g, "_")}]`);
+    }
+  }
+  if (decl["grid-template-rows"]) {
+    classes.push(`grid-rows-[${decl["grid-template-rows"].trim().replace(/\s+/g, "_")}]`);
+  }
+  if (decl["grid-column"]) {
+    const gc = decl["grid-column"].trim();
+    const spanMatch = gc.match(/^(\d+)\s*\/\s*span\s+(\d+)$/);
+    if (spanMatch) {
+      classes.push(`col-start-${spanMatch[1]} col-span-${spanMatch[2]}`);
+    } else if (/^\d+$/.test(gc)) {
+      classes.push(`col-start-${gc}`);
+    } else {
+      classes.push(`[grid-column:${gc.replace(/\s+/g, "_")}]`);
+    }
+  }
+  if (decl["grid-row"]) {
+    const gr = decl["grid-row"].trim();
+    const spanMatch = gr.match(/^(\d+)\s*\/\s*span\s+(\d+)$/);
+    if (spanMatch) {
+      classes.push(`row-start-${spanMatch[1]} row-span-${spanMatch[2]}`);
+    } else if (/^\d+$/.test(gr)) {
+      classes.push(`row-start-${gr}`);
+    } else {
+      classes.push(`[grid-row:${gr.replace(/\s+/g, "_")}]`);
+    }
+  }
 
   // Position
   if (decl["position"]) {
@@ -274,6 +344,7 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     const w = decl["width"];
     if (w === "100%") classes.push("w-full");
     else if (w === "auto") classes.push("w-auto");
+    else if (w === "fit-content") classes.push("w-fit");
     else if (w === "100vw") classes.push("w-screen");
     else classes.push(`w-[${w}]`);
   }
@@ -282,17 +353,22 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     if (mw === "100%") classes.push("max-w-full");
     else classes.push(`max-w-[${mw}]`);
   }
-  if (decl["min-width"]) classes.push(`min-w-[${decl["min-width"]}]`);
+  if (decl["min-width"]) {
+    classes.push(decl["min-width"] === "0" || decl["min-width"] === "0px" ? "min-w-0" : `min-w-[${decl["min-width"]}]`);
+  }
 
   if (decl["height"]) {
     const h = decl["height"];
     if (h === "100%") classes.push("h-full");
     else if (h === "auto") classes.push("h-auto");
+    else if (h === "fit-content") classes.push("h-fit");
     else if (h === "100vh") classes.push("h-screen");
     else classes.push(`h-[${h}]`);
   }
   if (decl["max-height"]) classes.push(`max-h-[${decl["max-height"]}]`);
-  if (decl["min-height"]) classes.push(`min-h-[${decl["min-height"]}]`);
+  if (decl["min-height"]) {
+    classes.push(decl["min-height"] === "0" || decl["min-height"] === "0px" ? "min-h-0" : `min-h-[${decl["min-height"]}]`);
+  }
 
   // Gap
   if (decl["gap"]) {
@@ -306,6 +382,8 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
       classes.push(`gap-[${g}]`);
     }
   }
+  if (decl["column-gap"]) classes.push(`gap-x-[${decl["column-gap"]}]`);
+  if (decl["row-gap"]) classes.push(`gap-y-[${decl["row-gap"]}]`);
 
   // Padding
   if (decl["padding"]) {
@@ -351,14 +429,39 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     classes.push(radiusMap[r] || `rounded-[${r}]`);
   }
 
-  // Background Color
+  // Background Color / Image / Gradient
   if (decl["background-color"]) {
     const bg = decl["background-color"];
     if (bg.toUpperCase() === "#FFFFFF" || bg.toUpperCase() === "#FFF" || bg === "white") classes.push("bg-white");
     else if (bg.toUpperCase() === "#000000" || bg.toUpperCase() === "#000" || bg === "black") classes.push("bg-black");
     else if (bg === "transparent") classes.push("bg-transparent");
-    else classes.push(`bg-[${bg}]`);
+    else classes.push(`bg-[${bg.replace(/\s+/g, "_")}]`);
   }
+  if (decl["background"] && decl["background"] !== "transparent") {
+    if (decl["-webkit-background-clip"] === "text") {
+      classes.push("bg-clip-text text-transparent");
+    }
+    classes.push(`bg-[${decl["background"].replace(/\s+/g, "_")}]`);
+  }
+  if (decl["background-image"]) {
+    if (decl["-webkit-background-clip"] === "text") {
+      classes.push("bg-clip-text text-transparent");
+    }
+    classes.push(`bg-[${decl["background-image"].replace(/\s+/g, "_")}]`);
+  }
+  if (decl["transform-origin"]) {
+    const orig = decl["transform-origin"].trim();
+    if (orig === "0 0" || orig === "0px 0px" || orig === "top left") classes.push("origin-top-left");
+    else if (orig === "center center" || orig === "center") classes.push("origin-center");
+    else classes.push(`origin-[${orig.replace(/\s+/g, "_")}]`);
+  }
+  if (decl["transform"]) {
+    classes.push(`[transform:${decl["transform"].trim().replace(/\s+/g, "_")}]`);
+  }
+  if (decl["background-size"] === "cover") classes.push("bg-cover");
+  if (decl["background-position"] === "center") classes.push("bg-center");
+  if (decl["background-repeat"] === "no-repeat") classes.push("bg-no-repeat");
+  if (decl["object-fit"] === "cover") classes.push("object-cover");
 
   // Text Color
   if (decl["color"]) {
@@ -414,8 +517,12 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
 
   // Borders
   if (decl["border"]) {
-    classes.push(`border-[${decl["border"]}]`);
-  } else if (decl["border-width"] || decl["border-color"]) {
+    classes.push(`border-[${decl["border"].replace(/\s+/g, "_")}]`);
+  } else {
+    if (decl["border-top"]) classes.push(`[border-top:${decl["border-top"].replace(/\s+/g, "_")}]`);
+    if (decl["border-right"]) classes.push(`[border-right:${decl["border-right"].replace(/\s+/g, "_")}]`);
+    if (decl["border-bottom"]) classes.push(`[border-bottom:${decl["border-bottom"].replace(/\s+/g, "_")}]`);
+    if (decl["border-left"]) classes.push(`[border-left:${decl["border-left"].replace(/\s+/g, "_")}]`);
     if (decl["border-width"]) classes.push(`border-[${decl["border-width"]}]`);
     if (decl["border-color"]) classes.push(`border-[${decl["border-color"]}]`);
   }
