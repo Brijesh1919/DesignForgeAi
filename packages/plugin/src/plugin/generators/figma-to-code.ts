@@ -1146,9 +1146,18 @@ function serializeNodeToJson(node: SceneNode, maxDepth = 12, depth = 0): any {
   if ("layoutMode" in node && (node as any).layoutMode && (node as any).layoutMode !== "NONE") {
     jsonNode.layout = {
       mode: (node as any).layoutMode,
+      wrap: (node as any).layoutWrap,
       primaryAxisAlignItems: (node as any).primaryAxisAlignItems,
       counterAxisAlignItems: (node as any).counterAxisAlignItems,
       itemSpacing: (node as any).itemSpacing,
+      counterAxisSpacing: (node as any).counterAxisSpacing,
+      ...((node as any).layoutMode === "GRID"
+        ? {
+            gridColumnCount: (node as any).gridColumnCount,
+            gridColumnGap: (node as any).gridColumnGap,
+            gridRowGap: (node as any).gridRowGap,
+          }
+        : {}),
       padding: {
         top: (node as any).paddingTop || 0,
         right: (node as any).paddingRight || 0,

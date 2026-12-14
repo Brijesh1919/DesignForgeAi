@@ -212,7 +212,6 @@ export const ExportCodeView: React.FC = () => {
       case "tailwind":
         return [
           { id: "html", label: "index.html", code: convertedCode?.tailwindHtml || "", extension: ".html", mimeType: "text/html" },
-          { id: "css", label: "style.css", code: extractedCss, extension: ".css", mimeType: "text/css" },
         ];
       case "react-tailwind":
         return [
@@ -339,10 +338,10 @@ export const ExportCodeView: React.FC = () => {
       const baseName = (selectedFrame?.name || "design").toLowerCase().replace(/[^a-z0-9]+/g, "-");
       const compName = toPascalCase(selectedFrame?.name || "Component");
 
-      // Add assets folder if any
-      const addAssets = () => {
+      // Add assets folder(s) if any
+      const addAssetsToFolder = (folderPath: string) => {
         if (assets && assets.length > 0) {
-          const assetsFolder = zip.folder("assets");
+          const assetsFolder = zip.folder(folderPath);
           if (assetsFolder) {
             for (const asset of assets) {
               const cleanBase64 = asset.base64.replace(/^data:[^;]+;base64,/, "");
@@ -356,7 +355,7 @@ export const ExportCodeView: React.FC = () => {
         case "html-css":
           zip.file("index.html", extractedHtml);
           zip.file("style.css", extractedCss);
-          addAssets();
+          addAssetsToFolder("assets");
           zip.file(
             "README.md",
             `# ${selectedFrame?.name || "Exported Design"}\n\nExported HTML + CSS from Figma using DesignForge AI.\n\nOpen \`index.html\` in your browser to preview.`
@@ -366,7 +365,8 @@ export const ExportCodeView: React.FC = () => {
         case "react":
           zip.file(`src/${compName}.tsx`, convertedCode?.reactCode || "");
           zip.file("src/style.css", extractedCss);
-          addAssets();
+          addAssetsToFolder("src/assets");
+          addAssetsToFolder("public/assets");
           zip.file(
             "package.json",
             JSON.stringify(
@@ -392,7 +392,8 @@ export const ExportCodeView: React.FC = () => {
         case "nextjs":
           zip.file(`app/components/${compName}.tsx`, convertedCode?.nextCode || "");
           zip.file("app/components/style.css", extractedCss);
-          addAssets();
+          addAssetsToFolder("app/components/assets");
+          addAssetsToFolder("public/assets");
           zip.file(
             "package.json",
             JSON.stringify(
@@ -418,7 +419,8 @@ export const ExportCodeView: React.FC = () => {
 
         case "vue":
           zip.file(`src/components/${compName}.vue`, convertedCode?.vueCode || "");
-          addAssets();
+          addAssetsToFolder("src/components/assets");
+          addAssetsToFolder("public/assets");
           zip.file(
             "package.json",
             JSON.stringify(
@@ -442,8 +444,7 @@ export const ExportCodeView: React.FC = () => {
 
         case "tailwind":
           zip.file("index.html", convertedCode?.tailwindHtml || "");
-          zip.file("style.css", extractedCss);
-          addAssets();
+          addAssetsToFolder("assets");
           zip.file(
             "README.md",
             `# ${selectedFrame?.name || "Exported Design"} (Tailwind CSS)\n\nExported from Figma using DesignForge AI.\nIncludes Tailwind utility classes.`
@@ -452,7 +453,7 @@ export const ExportCodeView: React.FC = () => {
 
         case "react-tailwind":
           zip.file(`src/${compName}.tsx`, convertedCode?.reactTailwindCode || "");
-          addAssets();
+          addAssetsToFolder("public/assets");
           zip.file(
             "package.json",
             JSON.stringify(

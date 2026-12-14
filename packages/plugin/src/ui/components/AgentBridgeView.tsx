@@ -1281,7 +1281,7 @@ export const AgentBridgeView: React.FC = () => {
     }, 50);
   };
 
-  const copyMcpConfig = () => {
+  const copyMcpConfig = async () => {
     const configSnippet = JSON.stringify(
       {
         mcpServers: {
@@ -1297,9 +1297,41 @@ export const AgentBridgeView: React.FC = () => {
       2
     );
 
-    navigator.clipboard.writeText(configSnippet);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(configSnippet);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!ok) {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = configSnippet;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        textarea.style.top = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        ok = false;
+      }
+    }
+
+    if (ok) {
+      setCopied(true);
+      addLog("MCP Config", "success", "Copied MCP configuration JSON to clipboard");
+      setTimeout(() => setCopied(false), 2500);
+    } else {
+      addLog("MCP Config", "error", "Clipboard access blocked — please copy config manually");
+    }
   };
 
   return (

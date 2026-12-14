@@ -115,29 +115,48 @@ export function extractBodyContent(html: string): string {
 export function htmlToJsx(html: string): string {
   let jsx = extractBodyContent(html);
 
-  // 1. Replace class with className
-  jsx = jsx.replace(/\bclass="/g, 'className="');
+  // 1. Escape literal { and } in HTML text nodes (single pass, outside comments & tags)
+  jsx = jsx.replace(/(<!--[\s\S]*?-->)|>([^<]*)</g, (full, comment: string | undefined, text: string) => {
+    if (comment) return comment;
+    if (!text || (!text.includes("{") && !text.includes("}"))) return full;
+    const escaped = text.replace(/[{}]/g, (ch) => (ch === "{" ? '{"{"}' : '{"}"}'));
+    return `>${escaped}<`;
+  });
 
-  // 2. Replace for with htmlFor (labels)
+  // 2. Replace class with className and for with htmlFor
+  jsx = jsx.replace(/\bclass="/g, 'className="');
   jsx = jsx.replace(/\bfor="/g, 'htmlFor="');
 
-  // 3. Self-close void HTML tags
+  // 3. CamelCase common HTML attributes in JSX
+  const htmlAttrs: Record<string, string> = {
+    tabindex: "tabIndex",
+    readonly: "readOnly",
+    maxlength: "maxLength",
+    colspan: "colSpan",
+    rowspan: "rowSpan",
+    crossorigin: "crossOrigin",
+  };
+  for (const [k, v] of Object.entries(htmlAttrs)) {
+    jsx = jsx.replace(new RegExp(`\\b${k}=`, "gi"), `${v}=`);
+  }
+
+  // 4. Self-close void HTML tags (removing redundant closing tags if present)
   const voidTags = ["img", "input", "br", "hr", "meta", "link", "area", "base", "col", "embed", "param", "source", "track", "wbr"];
   for (const tag of voidTags) {
-    const regex = new RegExp(`<(${tag})\\b([^>]*)>`, "gi");
+    const regex = new RegExp(`<(${tag})\\b([^>]*?)>(?:\\s*</\\1\\s*>)?`, "gi");
     jsx = jsx.replace(regex, (m, t: string, attrs: string) => {
       if (attrs.trimEnd().endsWith("/")) return m;
       return `<${t}${attrs} />`;
     });
   }
 
-  // 4. Self-close SVG tags
+  // 5. Self-close SVG tags (and collapse empty <path ...></path> into <path ... />)
   const svgVoidTags = ["path", "circle", "rect", "line", "polygon", "polyline", "ellipse", "stop", "use", "feFlood", "feColorMatrix", "feOffset", "feGaussianBlur", "feComposite", "feBlend"];
   for (const tag of svgVoidTags) {
-    const regex = new RegExp(`<(${tag})\\b([^>]*)>`, "gi");
-    jsx = jsx.replace(regex, (m, t: string, attrs: string) => {
-      if (attrs.trimEnd().endsWith("/")) return m;
-      return `<${t}${attrs} />`;
+    const regex = new RegExp(`<(${tag})\\b([^>]*?)>(?:\\s*</\\1\\s*>)?`, "gi");
+    jsx = jsx.replace(regex, (_m, t: string, attrs: string) => {
+      const cleanAttrs = attrs.trimEnd().endsWith("/") ? attrs.trimEnd().slice(0, -1).trimEnd() : attrs;
+      return `<${t}${cleanAttrs} />`;
     });
   }
 
@@ -443,11 +462,19 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     }
     classes.push(`bg-[${decl["background"].replace(/\s+/g, "_")}]`);
   }
+  if (decl["align-content"]) {
+    const ac = decl["align-content"].toLowerCase();
+    if (ac === "space-between") classes.push("content-between");
+    else if (ac === "center") classes.push("content-center");
+    else if (ac === "flex-start") classes.push("content-start");
+    else if (ac === "flex-end") classes.push("content-end");
+  }
+
   if (decl["background-image"]) {
     if (decl["-webkit-background-clip"] === "text") {
       classes.push("bg-clip-text text-transparent");
     }
-    classes.push(`bg-[${decl["background-image"].replace(/\s+/g, "_")}]`);
+    classes.push(`[background-image:${decl["background-image"].replace(/\s+/g, "_")}]`);
   }
   if (decl["transform-origin"]) {
     const orig = decl["transform-origin"].trim();
@@ -458,20 +485,31 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
   if (decl["transform"]) {
     classes.push(`[transform:${decl["transform"].trim().replace(/\s+/g, "_")}]`);
   }
-  if (decl["background-size"] === "cover") classes.push("bg-cover");
-  if (decl["background-position"] === "center") classes.push("bg-center");
+  if (decl["background-size"]) {
+    const bs = decl["background-size"].trim();
+    if (bs === "cover") classes.push("bg-cover");
+    else classes.push(`[background-size:${bs.replace(/\s+/g, "_")}]`);
+  }
+  if (decl["background-position"]) {
+    const bp = decl["background-position"].trim();
+    if (bp === "center") classes.push("bg-center");
+    else classes.push(`[background-position:${bp.replace(/\s+/g, "_")}]`);
+  }
   if (decl["background-repeat"] === "no-repeat") classes.push("bg-no-repeat");
   if (decl["object-fit"] === "cover") classes.push("object-cover");
 
   // Text Color
   if (decl["color"]) {
-    const c = decl["color"];
+    const c = decl["color"].trim();
     if (c.toUpperCase() === "#FFFFFF" || c.toUpperCase() === "#FFF" || c === "white") classes.push("text-white");
     else if (c.toUpperCase() === "#000000" || c.toUpperCase() === "#000" || c === "black") classes.push("text-black");
-    else classes.push(`text-[${c}]`);
+    else classes.push(`text-[${c.replace(/\s+/g, "_")}]`);
   }
 
   // Typography
+  if (decl["font-family"]) {
+    classes.push(`[font-family:${decl["font-family"].replace(/["']/g, "").trim().replace(/\s+/g, "_")}]`);
+  }
   if (decl["font-size"]) {
     const fs = decl["font-size"];
     const fontSizes: Record<string, string> = {
@@ -509,10 +547,30 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
       classes.push(`text-${ta}`);
     }
   }
+  if (decl["text-transform"]) {
+    const tt = decl["text-transform"].toLowerCase();
+    if (["uppercase", "lowercase", "capitalize"].includes(tt)) classes.push(tt);
+  }
+  if (decl["text-decoration"]) {
+    const td = decl["text-decoration"].toLowerCase();
+    if (td === "underline") classes.push("underline");
+    else if (td === "line-through") classes.push("line-through");
+  }
+  if (decl["white-space"]) {
+    const ws = decl["white-space"].toLowerCase();
+    if (ws === "pre") classes.push("whitespace-pre");
+    else if (ws === "pre-wrap") classes.push("whitespace-pre-wrap");
+    else if (ws === "nowrap") classes.push("whitespace-nowrap");
+  }
+  if (decl["word-break"]) {
+    const wb = decl["word-break"].toLowerCase();
+    if (wb === "break-word") classes.push("break-words");
+    else if (wb === "break-all") classes.push("break-all");
+  }
 
-  if (decl["line-height"]) classes.push(`leading-[${decl["line-height"]}]`);
+  if (decl["line-height"]) classes.push(`leading-[${decl["line-height"].replace(/\s+/g, "_")}]`);
   if (decl["letter-spacing"] && decl["letter-spacing"] !== "0px" && decl["letter-spacing"] !== "normal") {
-    classes.push(`tracking-[${decl["letter-spacing"]}]`);
+    classes.push(`tracking-[${decl["letter-spacing"].replace(/\s+/g, "_")}]`);
   }
 
   // Borders
@@ -523,13 +581,21 @@ function convertDeclarationsToTailwind(decl: Record<string, string>): string[] {
     if (decl["border-right"]) classes.push(`[border-right:${decl["border-right"].replace(/\s+/g, "_")}]`);
     if (decl["border-bottom"]) classes.push(`[border-bottom:${decl["border-bottom"].replace(/\s+/g, "_")}]`);
     if (decl["border-left"]) classes.push(`[border-left:${decl["border-left"].replace(/\s+/g, "_")}]`);
-    if (decl["border-width"]) classes.push(`border-[${decl["border-width"]}]`);
-    if (decl["border-color"]) classes.push(`border-[${decl["border-color"]}]`);
+    if (decl["border-width"]) classes.push(`border-[${decl["border-width"].replace(/\s+/g, "_")}]`);
+    if (decl["border-color"]) classes.push(`border-[${decl["border-color"].replace(/\s+/g, "_")}]`);
   }
 
-  // Box shadow
+  // Box shadow, Blur, Backdrop Blur
   if (decl["box-shadow"]) {
     classes.push(`shadow-[${decl["box-shadow"].replace(/\s+/g, "_")}]`);
+  }
+  if (decl["filter"]) {
+    const m = decl["filter"].match(/blur\(([^)]+)\)/i);
+    if (m && m[1]) classes.push(`blur-[${m[1].trim()}]`);
+  }
+  if (decl["backdrop-filter"]) {
+    const m = decl["backdrop-filter"].match(/blur\(([^)]+)\)/i);
+    if (m && m[1]) classes.push(`backdrop-blur-[${m[1].trim()}]`);
   }
 
   // Opacity & Overflow
@@ -581,12 +647,29 @@ ${body}
 </html>`;
 }
 
+function bindRootReactProps(jsx: string, withStyle: boolean): string {
+  return jsx.replace(/^(<([a-zA-Z0-9]+)\b[^>]*?)(\/?>)/, (_m, open: string, _tag: string, close: string) => {
+    let updated = open;
+    if (/className="([^"]*)"/.test(updated)) {
+      updated = updated.replace(/className="([^"]*)"/, (_cm, c: string) =>
+        `className={\`${c} \${className}\`.trim()}`
+      );
+    } else {
+      updated += ` className={className}`;
+    }
+    if (withStyle && !/\bstyle=/.test(updated)) {
+      updated += ` style={style}`;
+    }
+    return `${updated}${close}`;
+  });
+}
+
 /**
  * Converts HTML + CSS into a React Component
  */
 export function htmlToReact(html: string, frameName: string): string {
   const compName = sanitizeComponentName(frameName);
-  const jsx = htmlToJsx(html);
+  const jsx = bindRootReactProps(htmlToJsx(html), true);
 
   return `import React from 'react';
 import './style.css';
@@ -614,7 +697,7 @@ export default ${compName};
  */
 export function htmlToNext(html: string, frameName: string): string {
   const compName = sanitizeComponentName(frameName);
-  const jsx = htmlToJsx(html);
+  const jsx = bindRootReactProps(htmlToJsx(html), false);
 
   return `'use client';
 
@@ -638,14 +721,15 @@ ${indentText(jsx, "    ")}
  */
 export function htmlToVue(html: string, css: string, frameName: string): string {
   const compName = sanitizeComponentName(frameName);
-  const body = extractBodyContent(html);
+  let body = extractBodyContent(html);
+  body = body.replace(/^(<[a-zA-Z0-9]+\b[^>]*?)(\/?>)/, (_m, open: string, close: string) =>
+    `${open} :class="customClass"${close}`
+  );
 
-  // Clean CSS for scoped block (remove global html/body resets)
+  // Clean CSS for scoped block (strip global body rule while preserving component box-sizing reset)
   const scopedCss = css
     .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\*\s*\{[^}]*\}/g, "")
-    .replace(/body\s*\{[^}]*\}/g, "")
-    .replace(/img\s*\{[^}]*\}/g, "")
+    .replace(/\bbody\s*\{[^}]*\}/g, "")
     .trim();
 
   return `<template>
@@ -676,7 +760,7 @@ export function htmlToReactTailwind(html: string, css: string, frameName: string
   let body = extractBodyContent(html);
 
   // Replace class="..." with Tailwind classes
-  body = body.replace(/class="([^"]+)"/g, (match, classesStr: string) => {
+  body = body.replace(/class="([^"]+)"/g, (_match, classesStr: string) => {
     const classes = classesStr.trim().split(/\s+/);
     const twList: string[] = [];
 
@@ -692,7 +776,7 @@ export function htmlToReactTailwind(html: string, css: string, frameName: string
     return `class="${merged}"`;
   });
 
-  const jsx = htmlToJsx(body);
+  const jsx = bindRootReactProps(htmlToJsx(body), true);
 
   return `import React from 'react';
 
